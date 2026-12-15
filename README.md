@@ -1,5 +1,24 @@
 # Frogger 1 — Offline-First Local AI Workstation & Dynamic Agent Swarm
 
+## Download & Auto-Install (Windows, macOS, Linux)
+
+- **One-Click Installers (GitHub Releases):** Download the native installer for your OS from [**Releases**](https://github.com/FroggerGR/Frogger01/releases):
+  - **Windows:** `.exe` / `.msi` installer
+  - **macOS (Apple Silicon & Intel):** `.dmg` drag-to-Applications bundle
+  - **Linux:** `.AppImage` / `.deb` package
+- **One-Line Auto-Installer (downloads & installs automatically):**
+  - **Windows (PowerShell):**
+    ```powershell
+    irm https://raw.githubusercontent.com/FroggerGR/Frogger01/main/scripts/install.ps1 | iex
+    ```
+  - **macOS / Linux (Terminal):**
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/FroggerGR/Frogger01/main/scripts/install.sh | bash
+    ```
+- **Automatic Host-Aware Model Setup:** On first launch, Frogger 1 inspects your CPU, RAM, GPU/VRAM (or Apple Silicon Unified Memory), and disk space, automatically downloads the best-fit local model for your machine, and keeps all other LLMs, image, and video models available as one-click optional downloads in the chat **Options** menu.
+
+---
+
 Frogger 1 is an **offline-first personal AI workstation** and dynamic agent swarm engineered for both **standard desktops (Windows, macOS, Linux)** and the **Orange Pi 6 Plus (CIX Sky1 ARM64 SoC + Zhouyi Z3 NPU + Mali-G720 GPU)** hardware appliance. See [`README_DESKTOP.md`](README_DESKTOP.md) for the cross-platform Tauri v2 desktop app, local Wi-Fi device sharing, and desktop dev quickstart.
 
 Its purpose is private, resilient local intelligence: every conversation, memory, world-model graph, document index, image/video render, voice call, and sandboxed mini-app runs locally on your hardware with zero mandatory cloud dependency.

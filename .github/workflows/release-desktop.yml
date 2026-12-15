@@ -8,6 +8,8 @@ on:
 
 jobs:
   build-desktop:
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +26,10 @@ jobs:
             target: aarch64-apple-darwin
             ext: ""
             sep: ":"
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            ext: ""
+            sep: ":"
 
     runs-on: ${{ matrix.os }}
 
@@ -37,6 +43,8 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Install Linux Tauri deps
         if: runner.os == 'Linux'
@@ -56,7 +64,14 @@ jobs:
 
       - name: Build Tauri v2 installer
         uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: desktop
-          tagName: v__VERSION__
-          releaseName: Frogger Desktop v__VERSION__
+          args: --target ${{ matrix.target }}
+          tagName: ${{ github.ref_name }}
+          releaseName: Frogger 1 (${{ github.ref_name }})
+          releaseBody: |
+            Cross-platform Frogger 1 Desktop Installers (Windows, macOS Apple Silicon & Intel, Linux).
+            On first launch, Frogger 1 automatically detects your host hardware and downloads the best-fit local model; additional models are one-click optional downloads in the chat Options menu.
+          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
