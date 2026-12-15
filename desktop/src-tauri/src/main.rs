@@ -235,22 +235,24 @@ fn main() {
                 api.prevent_close();
             }
         })
-        .on_exit(|app_handle| {
-            if let Some(state) = app_handle.try_state::<SidecarState>() {
-                if let Ok(mut children) = state.0.lock() {
-                    for child in children.drain(..) {
-                        let _ = child.kill();
+        .build(tauri::generate_context!())
+        .expect("error while building Frogger desktop")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<SidecarState>() {
+                    if let Ok(mut children) = state.0.lock() {
+                        for child in children.drain(..) {
+                            let _ = child.kill();
+                        }
+                    }
+                }
+                if let Some(state) = app_handle.try_state::<SystemChildState>() {
+                    if let Ok(mut children) = state.0.lock() {
+                        for mut child in children.drain(..) {
+                            let _ = child.kill();
+                        }
                     }
                 }
             }
-            if let Some(state) = app_handle.try_state::<SystemChildState>() {
-                if let Ok(mut children) = state.0.lock() {
-                    for mut child in children.drain(..) {
-                        let _ = child.kill();
-                    }
-                }
-            }
-        })
-        .run(tauri::generate_context!())
-        .expect("error while running Frogger desktop");
+        });
 }
