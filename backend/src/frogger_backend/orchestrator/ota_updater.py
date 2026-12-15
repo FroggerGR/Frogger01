@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 import httpx
 
+from frogger_backend import __version__ as _APP_VERSION
 from frogger_backend.core.config import get_config
 from frogger_backend.core.events import EventBus
 from frogger_backend.core.logging import get_logger
@@ -29,8 +30,7 @@ class GitHubAndModelOtaUpdater:
         repo_dir: Path,
         manifest_path: Path,
         event_bus: EventBus,
-        # Configure your GitHub "username/repo" to enable remote OTA release/model checks.
-        github_repo: str = "OWNER_PENDING/frogger-1",
+        github_repo: str = "FroggerGR/Frogger01",
         branch: str = "main",
         models_dir: Path | None = None,
     ) -> None:
@@ -288,26 +288,56 @@ class GitHubAndModelOtaUpdater:
         return downloaded
 
     async def check_github_updates(self) -> dict[str, Any]:
-        """Checks GitHub HEAD commit and remote models_manifest.json for newer models/code."""
+        """Checks GitHub releases, HEAD commit, and remote models_manifest.json for newer versions."""
         if self.github_repo.startswith("OWNER_PENDING/"):
             return self.update_status
 
         local_sha = ""
         if (self.repo_dir / ".git").exists():
-            local_sha = subprocess.check_output(
-                ["git", "-C", str(self.repo_dir), "rev-parse", "HEAD"], text=True
-            ).strip()
+            try:
+                local_sha = subprocess.check_output(
+                    ["git", "-C", str(self.repo_dir), "rev-parse", "HEAD"], text=True
+                ).strip()
+            except Exception:
+                local_sha = ""
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            commit_resp = await client.get(
-                f"https://api.github.com/repos/{self.github_repo}/commits/{self.branch}"
-            )
-            if commit_resp.status_code == 200:
-                remote_sha = commit_resp.json().get("sha", "")
-                self.update_status["latest_commit"] = remote_sha[:7]
-                self.update_status["os_update_available"] = bool(
-                    remote_sha and local_sha and remote_sha != local_sha
+        local_manifest = self.load_manifest()
+        local_manifest_ver = str(local_manifest.get("manifest_version") or "").strip()
+
+        async with httpx.AsyncClient(
+            timeout=15.0,
+            headers={"User-Agent": "Frogger-OTA-Updater"},
+        ) as client:
+            if local_sha:
+                commit_resp = await client.get(
+                    f"https://api.github.com/repos/{self.github_repo}/commits/{self.branch}"
                 )
+                if commit_resp.status_code == 200:
+                    remote_sha = commit_resp.json().get("sha", "")
+                    self.update_status["latest_commit"] = remote_sha[:7]
+                    self.update_status["os_update_available"] = bool(
+                        remote_sha and local_sha and remote_sha != local_sha
+                    )
+
+            rel_resp = await client.get(
+                f"https://api.github.com/repos/{self.github_repo}/releases?per_page=1"
+            )
+            if rel_resp.status_code == 200:
+                releases = rel_resp.json() or []
+                if isinstance(releases, list) and releases:
+                    rel = releases[0]
+                    tag = str(rel.get("tag_name") or "").lstrip("v").strip()
+                    self.update_status["latest_release"] = rel.get("tag_name")
+                    self.update_status["release_url"] = rel.get("html_url")
+                    self.update_status["release_assets"] = [
+                        {
+                            "name": a.get("name"),
+                            "url": a.get("browser_download_url"),
+                        }
+                        for a in (rel.get("assets") or [])
+                    ]
+                    if tag and tag != _APP_VERSION.lstrip("v").strip() and not local_sha:
+                        self.update_status["os_update_available"] = True
 
             manifest_url = (
                 f"https://raw.githubusercontent.com/{self.github_repo}/{self.branch}"
@@ -315,33 +345,52 @@ class GitHubAndModelOtaUpdater:
             )
             m_resp = await client.get(manifest_url)
             if m_resp.status_code == 200:
-                remote_models = m_resp.json().get("models", [])
-                newer = []
-                for rm in remote_models:
-                    dest = self._resolve_target_dir(rm["target_dir"]) / rm["filename"]
-                    if not dest.exists():
-                        newer.append(rm["name"])
-                self.update_status["updated_models"] = newer
-                self.update_status["model_update_available"] = len(newer) > 0
+                remote_manifest = m_resp.json()
+                remote_ver = str(remote_manifest.get("manifest_version") or "").strip()
+                if remote_ver and remote_ver != local_manifest_ver:
+                    self.update_status["updated_models"] = [f"Manifest v{remote_ver}"]
+                    self.update_status["model_update_available"] = True
+                else:
+                    self.update_status["updated_models"] = []
+                    self.update_status["model_update_available"] = False
 
         if self.update_status["os_update_available"] or self.update_status["model_update_available"]:
             await self.events.publish("system_update_available", self.update_status)
         return self.update_status
 
     async def apply_full_update(self) -> None:
-        """Pulls latest GitHub repo code, downloads new models, and restarts services."""
+        """Pulls latest GitHub repo code (or launches latest desktop installer) and syncs host model."""
         if (self.repo_dir / ".git").exists():
             subprocess.run(
                 ["git", "-C", str(self.repo_dir), "pull", "--ff-only", "origin", self.branch],
                 check=True,
             )
-        for item in self.get_inventory():
-            if (
-                not item["installed"]
-                and not item.get("optional")
-                and self._is_direct_artifact_url(str(item.get("url") or ""))
-            ):
-                await self.download_model(item)
+        else:
+            # Packaged desktop install: download & launch matching OS installer from latest GitHub Release
+            assets = self.update_status.get("release_assets") or []
+            pattern = (
+                "setup.exe" if sys.platform == "win32" else ".dmg" if sys.platform == "darwin" else ".AppImage"
+            )
+            match = next(
+                (a for a in assets if str(a.get("name") or "").lower().endswith(pattern.lower())),
+                None,
+            )
+            if match and match.get("url"):
+                import tempfile
+
+                dl_path = Path(tempfile.gettempdir()) / str(match["name"])
+                async with httpx.AsyncClient(follow_redirects=True, timeout=None) as client:
+                    async with client.stream("GET", str(match["url"])) as resp:
+                        resp.raise_for_status()
+                        with dl_path.open("wb") as fh:
+                            async for chunk in resp.aiter_bytes(chunk_size=1024 * 1024):
+                                fh.write(chunk)
+                if sys.platform == "win32":
+                    subprocess.Popen([str(dl_path)])
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", str(dl_path)])
+
+        await self.initial_boot_sync()
 
         self.update_status["os_update_available"] = False
         self.update_status["model_update_available"] = False

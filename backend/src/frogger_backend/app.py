@@ -372,6 +372,7 @@ ota_updater = GitHubAndModelOtaUpdater(
     repo_dir=_REPO_ROOT,
     manifest_path=frogger_cfg.manifest_path,
     event_bus=event_bus,
+    github_repo=os.environ.get("FROGGER_GITHUB_REPO", "FroggerGR/Frogger01"),
     models_dir=MODELS_DIR,
 )
 diffusion_runner = DiffusionRunner(
