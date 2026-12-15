@@ -1,0 +1,26 @@
+name: Frogger 1 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend & dev tools
+        run: pip install -e "./backend[dev,lan]"
+      - name: Lint with ruff
+        run: ruff check backend/src backend/tests
+      - name: Run pytest suite
+        run: pytest
+        working-directory: backend

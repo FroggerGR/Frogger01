@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Frogger",
+  "version": "0.6.0",
+  "identifier": "com.frogger.desktop",
+  "build": {
+    "frontendDist": "../../ui/stitch_export"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Frogger — Local AI Workstation",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 420,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "externalBin": [
+      "binaries/frogger-api"
+    ]
+  }
+}

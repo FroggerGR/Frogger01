@@ -1,0 +1,11 @@
+[Unit]
+Description=Frogger 1 USB-C Ethernet Gadget (10.55.0.1)
+After=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/frogger-1/os/usb-gadget/setup-usb-gadget.sh
+
+[Install]
+WantedBy=multi-user.target

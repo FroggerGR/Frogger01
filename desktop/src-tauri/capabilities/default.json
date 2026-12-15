@@ -1,0 +1,31 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capabilities for Frogger Desktop all-in-one sidecars",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "binaries/frogger-api",
+          "sidecar": true,
+          "args": true
+        },
+        {
+          "name": "binaries/llama-server",
+          "sidecar": true,
+          "args": true
+        },
+        {
+          "name": "binaries/sd-server",
+          "sidecar": true,
+          "args": true
+        }
+      ]
+    }
+  ]
+}

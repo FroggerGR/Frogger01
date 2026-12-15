@@ -1,0 +1,13 @@
+[Unit]
+Description=Frogger 1 2.7-inch SPI OLED Mascot Daemon
+After=frogger-api.service
+Wants=frogger-api.service
+
+[Service]
+Type=simple
+ExecStart=/opt/frogger-1/backend/.venv/bin/python /usr/local/bin/frogger-oled-mascot
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

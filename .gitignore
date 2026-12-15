@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Rust / Tauri Desktop
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/binaries/*
+!desktop/src-tauri/binaries/.gitkeep
+
+# Local Models, Databases & Runtime Vaults
+*.img
+*.gguf
+*.onnx
+*.bin
+*.part
+*.db
+*.db-wal
+*.db-shm
+.env
+
+# OS / Editor
+.DS_Store
+Thumbs.db

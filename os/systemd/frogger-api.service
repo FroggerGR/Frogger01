@@ -1,0 +1,23 @@
+[Unit]
+Description=Frogger 1 FastAPI Appliance & Dynamic Swarm Daemon
+Requires=frogger-tls.service
+After=network-online.target frogger-tls.service frogger-hw-tune.service frogger-llama.service
+Wants=network-online.target frogger-hw-tune.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/frogger-1/backend
+Environment=FROGGER_DB=/data/frogger_state.db
+Environment=FROGGER_REPO_DIR=/opt/frogger-1
+Environment=PYTHONUNBUFFERED=1
+Nice=5
+LimitNOFILE=65536
+OOMScoreAdjust=-200
+ExecStartPre=/usr/local/sbin/frogger-ensure-venv
+ExecStart=/opt/frogger-1/backend/.venv/bin/uvicorn frogger_backend.app:app --host 0.0.0.0 --port 8420 --backlog 256 --ssl-keyfile /etc/frogger/tls/server.key --ssl-certfile /etc/frogger/tls/server.crt
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+[Unit]
+Description=Frogger 1 Local LLM Inference Engine (Qwen4-35B-A3B Vulkan)
+After=local-fs.target frogger-hw-tune.service
+Wants=frogger-hw-tune.service
+ConditionPathExists=/data/models/active/llm.bin
+
+[Service]
+Type=simple
+Environment=GGML_VK_VISIBLE_DEVICES=0
+Environment="LLAMA_EXTRA_ARGS=-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 32768 -np 2 -kvu -cb -b 2048 -ub 256 --cache-reuse 256 --mlock -t 8 -tb 8 --prio 2 --poll 50 --metrics"
+EnvironmentFile=-/run/frogger-llama.env
+ExecStart=/usr/local/bin/llama-server -m /data/models/active/llm.bin --host 127.0.0.1 --port 8080 $LLAMA_EXTRA_ARGS
+LimitMEMLOCK=infinity
+Nice=-10
+IOSchedulingClass=realtime
+IOSchedulingPriority=0
+OOMScoreAdjust=-500
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

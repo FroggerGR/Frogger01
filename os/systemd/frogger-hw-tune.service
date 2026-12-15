@@ -1,0 +1,48 @@
+[Unit]
+Description=Frogger 1 CIX Sky1 Hardware Topology, CPU Affinity & Governor Tuning
+After=local-fs.target
+Before=frogger-llama.service frogger-api.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash -c 'set -euo pipefail; \
+  a720=(); a520=(); \
+  for cpu in /sys/devices/system/cpu/cpu[0-9]*; do \
+    [ -r "$cpu/regs/identification/midr_el1" ] || continue; \
+    id="${cpu##*cpu}"; \
+    midr="$(cat "$cpu/regs/identification/midr_el1" 2>/dev/null || true)"; \
+    [ -n "$midr" ] || continue; \
+    part=$(( (midr >> 4) & 0xfff )); \
+    if [ "$part" -eq $((0xd81)) ]; then \
+      a720+=("$id"); \
+    elif [ "$part" -eq $((0xd80)) ]; then \
+      a520+=("$id"); \
+    fi; \
+  done; \
+  reloaded=0; \
+  if [ "${#a720[@]}" -gt 0 ]; then \
+    mkdir -p /run/systemd/system/frogger-llama.service.d; \
+    printf "[Service]\nCPUAffinity=%s\n" "${a720[*]}" > /run/systemd/system/frogger-llama.service.d/affinity.conf; \
+    reloaded=1; \
+  fi; \
+  if [ "${#a520[@]}" -gt 0 ]; then \
+    mkdir -p /run/systemd/system/frogger-api.service.d; \
+    printf "[Service]\nCPUAffinity=%s\n" "${a520[*]}" > /run/systemd/system/frogger-api.service.d/affinity.conf; \
+    reloaded=1; \
+  fi; \
+  if [ "$reloaded" -eq 1 ]; then \
+    systemctl daemon-reload 2>/dev/null || true; \
+  fi; \
+  for gov in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do \
+    [ -w "$gov" ] && echo performance > "$gov" 2>/dev/null || true; \
+  done; \
+  for gov in /sys/class/devfreq/*/governor; do \
+    [ -w "$gov" ] && echo performance > "$gov" 2>/dev/null || true; \
+  done; \
+  for ctl in /sys/bus/platform/drivers/panthor/*/power/control; do \
+    [ -w "$ctl" ] && echo on > "$ctl" 2>/dev/null || true; \
+  done'
+
+[Install]
+WantedBy=multi-user.target

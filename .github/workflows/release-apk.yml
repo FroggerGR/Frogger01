@@ -1,0 +1,21 @@
+name: Build Android Companion APK
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.24.0"
+      - run: |
+          cd android_app
+          flutter create . --platforms=android
+          flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frogger-1-companion-apk
+          path: android_app/build/app/outputs/flutter-apk/app-release.apk

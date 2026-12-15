@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frogger-backend"
+version = "0.6.0"
+description = "Frogger 1 Local AI Workstation, Cross-Platform Desktop & Dynamic Agent Swarm"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "httpx>=0.27.2",
+    "numpy>=1.26.4",
+    "tokenizers>=0.20.0",
+    "pypdf>=4.0.0",
+    "python-multipart>=0.0.9",
+    "websockets>=12.0",
+    "Pillow>=10.0.0",
+    "psutil>=5.9.0",
+]
+
+[project.optional-dependencies]
+lan = [
+    "zeroconf>=0.132.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+frogger-desktop = "frogger_backend.desktop_entry:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
