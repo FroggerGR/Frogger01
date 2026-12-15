@@ -140,35 +140,26 @@ fn main() {
 
             // 1. Spawn llama-server if a local GGUF model is already installed (bundled sidecar or PATH)
             if let Some(model_path) = find_active_llm_model() {
+                let model_str = model_path.to_string_lossy().into_owned();
+                let llama_port_str = llama_port.to_string();
+                let llama_args = [
+                    "-m",
+                    model_str.as_str(),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    llama_port_str.as_str(),
+                    "--flash-attn",
+                    "on",
+                ];
                 if let Ok((_, llama_child)) = handle
                     .shell()
                     .sidecar("llama-server")
-                    .and_then(|cmd| {
-                        cmd.args([
-                            "-m",
-                            &model_path.to_string_lossy(),
-                            "--host",
-                            "127.0.0.1",
-                            "--port",
-                            &llama_port.to_string(),
-                            "--flash-attn",
-                            "on",
-                        ])
-                        .spawn()
-                    })
+                    .and_then(|cmd| cmd.args(llama_args).spawn())
                 {
                     children.push(llama_child);
                 } else if let Ok(llama_proc) = std::process::Command::new("llama-server")
-                    .args([
-                        "-m",
-                        &model_path.to_string_lossy(),
-                        "--host",
-                        "127.0.0.1",
-                        "--port",
-                        &llama_port.to_string(),
-                        "--flash-attn",
-                        "on",
-                    ])
+                    .args(llama_args)
                     .spawn()
                 {
                     sys_children.push(llama_proc);
