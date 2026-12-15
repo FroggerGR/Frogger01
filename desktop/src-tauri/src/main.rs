@@ -198,10 +198,11 @@ fn main() {
             // Wait for frogger-api health in background, then navigate main WebView to live port
             let nav_handle = handle.clone();
             std::thread::spawn(move || {
-                wait_for_backend(api_port, Duration::from_secs(20));
-                if let Some(w) = nav_handle.get_webview_window("main") {
-                    if let Ok(url) = format!("http://127.0.0.1:{api_port}").parse::<url::Url>() {
-                        let _ = w.navigate(url);
+                if wait_for_backend(api_port, Duration::from_secs(60)) {
+                    if let Some(w) = nav_handle.get_webview_window("main") {
+                        if let Ok(url) = format!("http://127.0.0.1:{api_port}").parse::<url::Url>() {
+                            let _ = w.navigate(url);
+                        }
                     }
                 }
             });

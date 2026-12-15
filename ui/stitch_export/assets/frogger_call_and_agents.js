@@ -2025,7 +2025,8 @@ class FroggerAgentRooms3D {
       ctx.ellipse(side * 6.8 * s, 2.2 * s, 4.4 * s, 2.4 * s, side * 0.18, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-    } else if (pod.phase === "thinking") {
+    }
+    if (pod.phase === "thinking") {
       // Tiny glowing idea antenna / spark above brow
       ctx.strokeStyle = pal.accent;
       ctx.lineWidth = Math.max(0.9, 1.2 * s);
@@ -2259,7 +2260,8 @@ class FroggerAgentRooms3D {
       ctx.arc(side * 8.2 * s, pawYBase + 1.0 * s - tap, 3.0 * s, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-    } else if (pod.phase === "thinking") {
+    }
+    if (pod.phase === "thinking") {
       // Tiny glowing idea antenna / spark above brow
       ctx.strokeStyle = pal.accent;
       ctx.lineWidth = Math.max(0.9, 1.2 * s);
