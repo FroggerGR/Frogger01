@@ -53,7 +53,9 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Build frogger-api PyInstaller sidecar
+        shell: bash
         run: |
+          python -m pip install --upgrade pip
           pip install pyinstaller "./backend[lan]"
           pyinstaller --onefile --name "frogger-api-${{ matrix.target }}" \
             --add-data "ui/stitch_export${{ matrix.sep }}ui/stitch_export" \
@@ -61,6 +63,10 @@ jobs:
             backend/src/frogger_backend/desktop_entry.py
           mkdir -p desktop/src-tauri/binaries
           cp "dist/frogger-api-${{ matrix.target }}${{ matrix.ext }}" desktop/src-tauri/binaries/
+
+      - name: Generate Tauri icon set
+        shell: bash
+        run: npx --yes @tauri-apps/cli@^2 icon desktop/src-tauri/icons/icon.png --output desktop/src-tauri/icons
 
       - name: Build Tauri v2 installer
         uses: tauri-apps/tauri-action@v0
