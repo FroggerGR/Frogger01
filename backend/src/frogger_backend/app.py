@@ -8,6 +8,7 @@ import mimetypes
 import os
 import platform
 import shutil
+import subprocess
 import time
 import uuid
 import zipfile
@@ -15,6 +16,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import (
@@ -1021,14 +1023,87 @@ async def _thermal_watchdog_loop() -> None:
             await asyncio.sleep(5.0)
 
 
+_managed_llama_proc: subprocess.Popen[bytes] | None = None
+
+
+def _find_installed_gguf() -> Path | None:
+    ptr = MODELS_DIR / "active" / "llm.json"
+    if ptr.is_file():
+        try:
+            p = Path(json.loads(ptr.read_text(encoding="utf-8")).get("path", ""))
+            if p.is_file():
+                return p
+        except Exception:
+            pass
+    for sub in ("llm", "mobile"):
+        d = MODELS_DIR / sub
+        if d.is_dir():
+            for f in sorted(d.glob("*.gguf")):
+                if f.is_file() and f.stat().st_size > 1024 * 1024:
+                    return f
+    return None
+
+
+async def _ensure_local_llama_running(model_path: Path | None = None) -> None:
+    """Start local llama-server if unreachable and a GGUF model is installed (downloading runtime if needed)."""
+    global _managed_llama_proc
+    if _managed_llama_proc is not None and _managed_llama_proc.poll() is None:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            r = await client.get(f"{LLAMA_URL}/health")
+            if r.status_code == 200:
+                return
+    except Exception:
+        pass
+
+    gguf = model_path if (model_path and model_path.is_file()) else _find_installed_gguf()
+    if gguf is None:
+        return
+
+    bin_dir = frogger_cfg.bin_dir or (DATA_DIR / "bin")
+    llama_exe = await ota_updater.ensure_llama_server_binary(bin_dir)
+    if llama_exe is None or not llama_exe.is_file():
+        return
+
+    parsed = urlparse(LLAMA_URL)
+    llama_port = str(parsed.port or 8080)
+    cmd = [
+        str(llama_exe),
+        "-m",
+        str(gguf),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        llama_port,
+        "--flash-attn",
+        "on",
+        "--jinja",
+        "-np",
+        "2",
+    ]
+    try:
+        _managed_llama_proc = subprocess.Popen(
+            cmd,
+            cwd=str(llama_exe.parent),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        logger.info("Started managed llama-server on port %s with %s", llama_port, gguf.name)
+    except Exception as exc:
+        logger.warning("Failed to launch managed llama-server: %s", exc)
+
+
 async def _run_initial_model_sync() -> None:
-    """Auto-download the host's best-fit model(s) in the background on startup."""
+    """Auto-download the host's best-fit model(s) and ensure llama-server is running on startup."""
     def _on_model_ready(item: dict[str, Any]) -> None:
         if item.get("role") == "llm" and not str(store.get_setting("active_llm_model") or "").strip():
             store.set_setting("active_llm_model", str(item["id"]))
 
     try:
+        await _ensure_local_llama_running()
         await ota_updater.initial_boot_sync(on_model_ready=_on_model_ready)
+        await _ensure_local_llama_running()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -1060,6 +1135,8 @@ async def lifespan(_: FastAPI):
     finally:
         if boot_sync_task is not None:
             boot_sync_task.cancel()
+        if _managed_llama_proc is not None and _managed_llama_proc.poll() is None:
+            _managed_llama_proc.terminate()
         poll_task.cancel()
         workflow_task.cancel()
         thermal_task.cancel()
@@ -1544,7 +1621,11 @@ async def stream_chat_turn(req: ChatStreamRequest):
                                 async for line in resp.aiter_lines():
                                     if not line.startswith("data: ") or line == "data: [DONE]":
                                         continue
-                                    delta_obj = json.loads(line[6:])["choices"][0].get("delta", {})
+                                    parsed_sse = json.loads(line[6:])
+                                    choices = parsed_sse.get("choices") or []
+                                    if not choices:
+                                        continue
+                                    delta_obj = choices[0].get("delta", {})
                                     for tc in delta_obj.get("tool_calls") or []:
                                         idx = tc.get("index", 0)
                                         entry = tool_calls_acc.setdefault(
@@ -3192,7 +3273,9 @@ async def download_manifest_model(model_id: str) -> dict[str, Any]:
 
     async def _run_download() -> None:
         try:
-            await ota_updater.download_model(entry, resolve_repo=True)
+            final_path = await ota_updater.download_model(entry, resolve_repo=True)
+            if entry.get("role") == "llm":
+                await _ensure_local_llama_running(final_path)
         except Exception as exc:
             logger.warning("Manual model download failed for %s: %s", model_id, exc)
 

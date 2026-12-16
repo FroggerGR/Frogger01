@@ -151,6 +151,9 @@ fn main() {
                     llama_port_str.as_str(),
                     "--flash-attn",
                     "on",
+                    "--jinja",
+                    "-np",
+                    "2",
                 ];
                 if let Ok((_, llama_child)) = handle
                     .shell()

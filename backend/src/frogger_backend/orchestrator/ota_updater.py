@@ -1,9 +1,13 @@
 import argparse
 import asyncio
 import json
+import platform
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -269,6 +273,88 @@ class GitHubAndModelOtaUpdater:
                     selected_ids.add(str(item["id"]))
 
         return selected
+
+    async def ensure_llama_server_binary(self, bin_dir: Path) -> Path | None:
+        """Return local llama-server path, downloading the OS-native llama.cpp release if missing."""
+        exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+        for cand in [bin_dir / exe_name, Path(shutil.which(exe_name) or "")]:
+            if cand and str(cand) != "." and cand.is_file():
+                return cand
+
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        arch = platform.machine().lower()
+        if sys.platform == "win32":
+            patterns = ["bin-win-vulkan-x64.zip", "bin-win-cpu-x64.zip"]
+        elif sys.platform == "darwin":
+            is_arm = "arm" in arch or "aarch64" in arch
+            patterns = (
+                ["bin-macos-arm64.tar.gz", "bin-macos-arm64.zip"]
+                if is_arm
+                else ["bin-macos-x64.tar.gz", "bin-macos-x64.zip"]
+            )
+        else:
+            patterns = ["bin-ubuntu-vulkan-x64.tar.gz", "bin-ubuntu-x64.tar.gz"]
+
+        try:
+            async with httpx.AsyncClient(
+                follow_redirects=True,
+                timeout=30.0,
+                headers={"User-Agent": "Frogger-Runtime-Installer"},
+            ) as client:
+                rel_resp = await client.get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5")
+                rel_resp.raise_for_status()
+                releases = rel_resp.json() or []
+                asset = None
+                for rel in releases:
+                    assets = rel.get("assets") or []
+                    for pat in patterns:
+                        asset = next(
+                            (a for a in assets if str(a.get("name") or "").lower().endswith(pat)),
+                            None,
+                        )
+                        if asset:
+                            break
+                    if asset:
+                        break
+                if not asset or not asset.get("browser_download_url"):
+                    return None
+
+                await self.events.publish(
+                    "ota_progress",
+                    {"model_id": "llama-server", "name": "llama-server runtime", "percent": 10.0, "status": "downloading"},
+                )
+                tmp_archive = Path(tempfile.gettempdir()) / str(asset["name"])
+                async with client.stream("GET", str(asset["browser_download_url"]), timeout=None) as dl:
+                    dl.raise_for_status()
+                    with tmp_archive.open("wb") as fh:
+                        async for chunk in dl.aiter_bytes(chunk_size=1024 * 1024):
+                            fh.write(chunk)
+
+                if tmp_archive.name.lower().endswith(".zip"):
+                    with zipfile.ZipFile(tmp_archive, "r") as zf:
+                        zf.extractall(bin_dir)
+                else:
+                    with tarfile.open(tmp_archive, "r:*") as tf:
+                        tf.extractall(bin_dir)
+
+                found = next(bin_dir.rglob(exe_name), None)
+                if found and found.parent != bin_dir:
+                    for item in found.parent.iterdir():
+                        dest = bin_dir / item.name
+                        if item.is_file() and not dest.exists():
+                            shutil.copy2(item, dest)
+                    found = bin_dir / exe_name
+                if found and found.is_file():
+                    if sys.platform != "win32":
+                        found.chmod(0o755)
+                    await self.events.publish(
+                        "ota_progress",
+                        {"model_id": "llama-server", "name": "llama-server runtime", "percent": 100.0, "status": "completed"},
+                    )
+                    return found
+        except Exception as exc:
+            logger.warning("Automatic llama-server download failed: %s", exc)
+        return None
 
     async def initial_boot_sync(
         self,
