@@ -149,11 +149,12 @@ fn main() {
                     "127.0.0.1",
                     "--port",
                     llama_port_str.as_str(),
-                    "--flash-attn",
-                    "on",
-                    "--jinja",
+                    "-c",
+                    "16384",
                     "-np",
                     "2",
+                    "--no-warmup",
+                    "--jinja",
                 ];
                 if let Ok((_, llama_child)) = handle
                     .shell()

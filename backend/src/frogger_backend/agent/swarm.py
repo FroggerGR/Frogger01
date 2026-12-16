@@ -1696,6 +1696,9 @@ class FroggerSwarmOrchestrator:
             await self._check_control(agent_id)
             t0 = time.perf_counter()
             resp = await self._http.post(url, headers=headers, json=req_payload)
+            if resp.status_code in (400, 422) and "tools" in req_payload:
+                req_payload.pop("tools", None)
+                resp = await self._http.post(url, headers=headers, json=req_payload)
             resp.raise_for_status()
             data = resp.json()
             elapsed = time.perf_counter() - t0
@@ -1803,12 +1806,14 @@ class FroggerSwarmOrchestrator:
                 )
                 messages.append({"role": "user", "content": self._format_steer_block(notes)})
 
-            payload: dict[str, Any] = {"messages": messages, "temperature": 0.6}
-            if spec.max_tokens is not None:
-                payload["max_tokens"] = int(spec.max_tokens)
+            payload: dict[str, Any] = {
+                "messages": messages,
+                "temperature": 0.6,
+                "max_tokens": int(spec.max_tokens) if spec.max_tokens is not None else 1024,
+            }
             if not is_cloud and spec.enable_thinking is not None:
                 payload["chat_template_kwargs"] = {"enable_thinking": bool(spec.enable_thinking)}
-            tools = _build_clone_tools()
+            tools = _build_clone_tools() if getattr(spec, "tools_enabled", True) else []
             if tools:
                 payload["tools"] = tools
 

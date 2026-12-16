@@ -284,7 +284,13 @@ class GitHubAndModelOtaUpdater:
         bin_dir.mkdir(parents=True, exist_ok=True)
         arch = platform.machine().lower()
         if sys.platform == "win32":
-            patterns = ["bin-win-vulkan-x64.zip", "bin-win-cpu-x64.zip"]
+            hw = analyze_host_models([], profile="auto", models_dir=self.models_dir).get("hardware", {})
+            vram_gb = float(hw.get("vram_gb") or 0.0)
+            patterns = (
+                ["bin-win-cpu-x64.zip"]
+                if vram_gb < 2.0
+                else ["bin-win-vulkan-x64.zip", "bin-win-cpu-x64.zip"]
+            )
         elif sys.platform == "darwin":
             is_arm = "arm" in arch or "aarch64" in arch
             patterns = (

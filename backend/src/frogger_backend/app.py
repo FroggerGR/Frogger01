@@ -1076,11 +1076,12 @@ async def _ensure_local_llama_running(model_path: Path | None = None) -> None:
         "127.0.0.1",
         "--port",
         llama_port,
-        "--flash-attn",
-        "on",
-        "--jinja",
+        "-c",
+        "16384",
         "-np",
         "2",
+        "--no-warmup",
+        "--jinja",
     ]
     try:
         _managed_llama_proc = subprocess.Popen(
