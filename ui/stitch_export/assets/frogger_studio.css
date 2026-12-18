@@ -7076,3 +7076,751 @@ body.pure-stillness *::after {
   color: var(--fg-muted);
 }
 
+/* ==========================================================================
+   Mago Video Studio (Frogger Fork, AGPL-3.0 on ComfyUI) — Strictly Scoped
+   ========================================================================== */
+
+body.fg-mago-locked {
+  overflow: hidden;
+}
+
+.fg-mago-loader,
+#fg-mago-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--fg-bg);
+  color: var(--fg-text);
+  padding: 24px;
+}
+
+.fg-mago-loader-card {
+  width: min(520px, 100%);
+  padding: 24px;
+  border-radius: 14px;
+  background: var(--fg-panel);
+  border: 1px solid var(--fg-border-strong);
+  box-shadow: var(--fg-shadow-arch-lg, 0 22px 52px rgba(0, 0, 0, 0.5));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fg-mago-loader-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.fg-mago-loader-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--fg-accent-soft);
+  border: 1px solid var(--fg-accent-border);
+  color: var(--fg-accent);
+  flex-shrink: 0;
+}
+
+.fg-mago-loader-title {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.fg-mago-loader-sub {
+  font-size: 12px;
+  color: var(--fg-muted);
+  margin-top: 2px;
+}
+
+.fg-mago-loader-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--fg-surface-low);
+  overflow: hidden;
+  border: 1px solid var(--fg-border);
+}
+
+.fg-mago-loader-bar-fill {
+  height: 100%;
+  width: 48%;
+  background: var(--fg-accent);
+  animation: fg-mago-loader-sweep 1.1s ease-in-out infinite;
+}
+
+@keyframes fg-mago-loader-sweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+
+.fg-mago-loader-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.fg-mago-loader-steps li.is-done {
+  color: var(--fg-accent);
+}
+
+.fg-mago-takeover,
+#fg-mago-takeover {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  background: var(--fg-bg);
+  color: var(--fg-text);
+  overflow: hidden;
+}
+
+.fg-mago-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--fg-rail);
+  border-bottom: 1px solid var(--fg-border);
+  flex-wrap: wrap;
+}
+
+.fg-mago-header-left,
+.fg-mago-header-center,
+.fg-mago-header-right,
+.fg-mago-comfy-group,
+.fg-mago-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fg-mago-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fg-mago-brand-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-accent);
+}
+
+.fg-mago-brand-name {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.fg-mago-agpl-badge,
+.fg-mago-focus-pill,
+.fg-mago-comfy-badge,
+.fg-mago-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--fg-border);
+  background: var(--fg-surface-low);
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.fg-mago-focus-pill.is-saved {
+  color: var(--fg-accent);
+  border-color: var(--fg-accent-border);
+  background: var(--fg-accent-soft);
+}
+
+.fg-mago-focus-pill.is-dirty {
+  color: var(--fg-orange);
+  border-color: var(--fg-warn-border);
+  background: var(--fg-warn-soft);
+}
+
+.fg-mago-focus-pill.is-pulsing {
+  animation: fg-mago-pulse 0.45s ease 2;
+}
+
+@keyframes fg-mago-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.04); border-color: var(--fg-orange); }
+}
+
+.fg-mago-comfy-badge.is-connected {
+  color: var(--fg-accent);
+  border-color: var(--fg-accent-border);
+  background: var(--fg-accent-soft);
+}
+
+.fg-mago-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 16px;
+  background: var(--fg-warn-soft);
+  border-bottom: 1px solid var(--fg-warn-border);
+  font-size: 12.5px;
+  flex-wrap: wrap;
+}
+
+.fg-mago-confirm-bar[hidden] {
+  display: none;
+}
+
+.fg-mago-new-bar {
+  background: var(--fg-panel);
+  border-bottom: 1px solid var(--fg-border);
+  justify-content: flex-start;
+}
+
+.fg-mago-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.fg-mago-rail {
+  width: 224px;
+  flex-shrink: 0;
+  background: var(--fg-panel);
+  border-right: 1px solid var(--fg-border);
+  padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fg-mago-rail-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.fg-mago-rail-btn:hover {
+  background: var(--fg-hover);
+  color: var(--fg-text);
+}
+
+.fg-mago-rail-btn.is-active {
+  background: var(--fg-active);
+  border-color: var(--fg-border-strong);
+  color: var(--fg-text);
+  font-weight: 600;
+}
+
+.fg-mago-rail-code {
+  font-family: var(--fg-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  color: var(--fg-accent);
+}
+
+.fg-mago-rail-foot {
+  margin-top: auto;
+  padding: 10px;
+  border-radius: 9px;
+  background: var(--fg-surface-low);
+  border: 1px solid var(--fg-border);
+  font-size: 11px;
+  color: var(--fg-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fg-mago-main {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px 22px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fg-mago-main:focus {
+  outline: none;
+}
+
+.fg-mago-view-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.fg-mago-h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.fg-mago-sub {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.fg-mago-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.fg-mago-card {
+  background: var(--fg-card);
+  border: 1px solid var(--fg-border);
+  border-radius: 12px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fg-mago-card-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
+}
+
+.fg-mago-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fg-mago-span-2 {
+  grid-column: span 2;
+}
+
+.fg-mago-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--fg-text);
+}
+
+.fg-mago-field > span {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.fg-mago-field-narrow {
+  max-width: 96px;
+}
+
+.fg-mago-input,
+.fg-mago-select,
+.fg-mago-textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--fg-surface-low);
+  border: 1px solid var(--fg-border);
+  color: var(--fg-text);
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+.fg-mago-select {
+  width: auto;
+  min-width: 140px;
+}
+
+.fg-mago-select-sm {
+  min-width: 110px;
+}
+
+.fg-mago-url-input {
+  width: 185px;
+}
+
+.fg-mago-input:focus,
+.fg-mago-select:focus,
+.fg-mago-textarea:focus {
+  outline: none;
+  border-color: var(--fg-focus-ring);
+}
+
+.fg-mago-inline-input {
+  display: flex;
+  gap: 6px;
+}
+
+.fg-mago-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--fg-border);
+  background: var(--fg-surface);
+  color: var(--fg-text);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fg-mago-btn:hover:not(:disabled) {
+  background: var(--fg-hover);
+  border-color: var(--fg-border-strong);
+}
+
+.fg-mago-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.fg-mago-btn-primary {
+  background: var(--fg-accent);
+  color: var(--fg-accent-ink);
+  border-color: transparent;
+}
+
+.fg-mago-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  background: var(--fg-accent);
+}
+
+.fg-mago-btn-danger {
+  color: var(--fg-danger);
+  border-color: color-mix(in srgb, var(--fg-danger) 42%, transparent);
+  background: var(--fg-danger-soft);
+}
+
+.fg-mago-btn-ghost {
+  background: transparent;
+}
+
+.fg-mago-link-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--fg-accent);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.fg-mago-link-btn:hover {
+  text-decoration: underline;
+}
+
+.fg-mago-stat-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--fg-border);
+  font-size: 12px;
+  color: var(--fg-muted);
+  flex-wrap: wrap;
+}
+
+.fg-mago-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fg-mago-list-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--fg-surface-low);
+  border: 1px solid var(--fg-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fg-mago-list-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.fg-mago-list-card-body {
+  font-size: 12px;
+  color: var(--fg-muted);
+  line-height: 1.45;
+}
+
+.fg-mago-tuning-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.fg-mago-tuning-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--fg-surface-low);
+  border: 1px solid var(--fg-border);
+  font-size: 12px;
+}
+
+.fg-mago-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.fg-mago-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fg-mago-mono-val {
+  min-width: 44px;
+  text-align: right;
+  font-family: var(--fg-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--fg-accent);
+}
+
+.fg-mago-cli-box,
+.fg-mago-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fg-mago-cli-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.fg-mago-code,
+.fg-mago-code-area {
+  margin: 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--fg-code-bg);
+  color: var(--fg-code-text);
+  border: 1px solid var(--fg-border);
+  font-family: var(--fg-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow: auto;
+  white-space: pre-wrap;
+  max-height: 240px;
+}
+
+.fg-mago-code-area {
+  max-height: 300px;
+  white-space: pre;
+}
+
+.fg-mago-timeline-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.95fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.fg-mago-shots-col,
+.fg-mago-theater-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fg-mago-shot-card {
+  background: var(--fg-card);
+  border: 1px solid var(--fg-border);
+  border-radius: 11px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fg-mago-shot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fg-mago-shot-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fg-mago-chip-accent {
+  color: var(--fg-accent);
+  border-color: var(--fg-accent-border);
+  background: var(--fg-accent-soft);
+}
+
+.fg-mago-chip-muted {
+  color: var(--fg-muted);
+}
+
+.fg-mago-shot-body {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.fg-mago-shot-fields {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fg-mago-shot-meta-row {
+  display: flex;
+  gap: 8px;
+}
+
+.fg-mago-shot-meta-row > .fg-mago-field:first-child {
+  flex: 1;
+}
+
+.fg-mago-shot-media {
+  width: 190px;
+  flex-shrink: 0;
+}
+
+.fg-mago-shot-video,
+.fg-mago-shot-thumb,
+.fg-mago-theater-video {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--fg-border);
+  background: var(--fg-code-bg);
+  display: block;
+}
+
+.fg-mago-theater-placeholder {
+  min-height: 210px;
+  border-radius: 9px;
+  border: 1px dashed var(--fg-border-strong);
+  background: var(--fg-surface-low);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.fg-mago-theater-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.fg-mago-log-box {
+  max-height: 220px;
+}
+
+.fg-mago-hint {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.fg-mago-empty {
+  padding: 16px;
+  border-radius: 9px;
+  border: 1px dashed var(--fg-border);
+  font-size: 12px;
+  color: var(--fg-muted);
+  text-align: center;
+}
+
+.fg-mago-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--fg-danger-soft);
+  border: 1px solid color-mix(in srgb, var(--fg-danger) 42%, transparent);
+  color: var(--fg-danger);
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .fg-mago-workspace {
+    flex-direction: column;
+  }
+  .fg-mago-rail {
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--fg-border);
+  }
+  .fg-mago-rail-foot {
+    display: none;
+  }
+  .fg-mago-timeline-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+

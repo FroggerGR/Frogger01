@@ -42,6 +42,7 @@ from frogger_backend.agent.debate_engine import (
     resolve_effort_routing,
     review_worktree_diff_with_confidence,
 )
+from frogger_backend.agent.mago_studio import MagoProjectStore, MagoStudioService
 from frogger_backend.agent.sandbox_tools import (
     FroggerShellTool,
     SandboxAppBuilder,
@@ -58,6 +59,7 @@ from frogger_backend.agent.swarm import (
     resolve_repo_root,
 )
 from frogger_backend.api.routes_audio_overview import build_audio_overview_router
+from frogger_backend.api.routes_mago import MagoRouterDeps, build_mago_router
 from frogger_backend.api.routes_sites import build_sites_router
 from frogger_backend.api.routes_systems import build_systems_router
 from frogger_backend.api.routes_v4 import V4RouterDeps, build_v4_router
@@ -717,6 +719,12 @@ audio_overview_builder = AudioOverviewBuilder(
     llama_url=LLAMA_URL,
     out_dir=frogger_cfg.media_dir / "overviews",
 )
+mago_project_store = MagoProjectStore(data_dir=DATA_DIR)
+mago_studio_service = MagoStudioService(
+    store=mago_project_store,
+    data_dir=DATA_DIR,
+    event_bus=event_bus,
+)
 voice_call_manager = NpuVoiceCallManager(
     event_bus=event_bus,
     llama_url=LLAMA_URL,
@@ -1222,6 +1230,7 @@ async def lifespan(_: FastAPI):
             await _external_http.aclose()
         graph_memory.close()
         world_model.close()
+        mago_project_store.close()
         store.close()
 
 
@@ -3829,6 +3838,17 @@ app.include_router(
             motion_renderer=_v4_motion_renderer,
             audio_generator=_v4_audio_generator,
             llm_router=_get_llm_target,
+        )
+    )
+)
+app.include_router(
+    build_mago_router(
+        MagoRouterDeps(
+            service=mago_studio_service,
+            store=mago_project_store,
+            event_bus=event_bus,
+            media_root=mago_studio_service.media_root,
+            llm_call=lambda p: _phase2_llm_call([{"role": "user", "content": p}], enable_thinking=False),
         )
     )
 )

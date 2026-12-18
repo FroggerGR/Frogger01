@@ -1,6 +1,6 @@
 [package]
 name = "frogger-desktop"
-version = "0.7.0"
+version = "0.8.0"
 description = "Frogger All-in-One Local AI Desktop App"
 edition = "2021"
 

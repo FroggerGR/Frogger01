@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "frogger-backend"
-version = "0.7.0b1"
+version = "0.8.0b1"
 description = "Frogger 1 Local AI Workstation, Cross-Platform Desktop & Dynamic Agent Swarm"
 requires-python = ">=3.11"
 dependencies = [

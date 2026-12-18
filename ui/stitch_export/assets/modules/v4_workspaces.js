@@ -778,6 +778,7 @@ export function createStudioWorkspacesPanel(
   if (!containerEl) throw new Error("createStudioWorkspacesPanel requires containerEl");
 
   const studios = [
+    { id: "mago", label: "Mago Film Studio", desc: "AGPL-3.0 ComfyUI long-form movie & TV series takeover studio" },
     { id: "cad", label: "CAD Studio", desc: "Parametric OpenSCAD / CadQuery + 3D preview" },
     { id: "game", label: "Game Studio", desc: "Playable Canvas2D / micro-game sandbox" },
     { id: "office", label: "Office Suite", desc: "DOCX / XLSX / PPTX generation & LibreOffice export" },

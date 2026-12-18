@@ -1,8 +1,9 @@
-import { PureStillnessController } from "./modules/stillness.js?v=0.7.0";
-import { FrogRitualScheduler, renderExtraPropSvg } from "./modules/frog_rituals.js?v=0.7.0";
-import { CallVisionStreamer } from "./modules/call_vision.js?v=0.7.0";
-import { mountInlineMcpApp } from "./modules/mcp_app_card.js?v=0.7.0";
-import { mountCadViewerPane, mountMotionControlPane } from "./modules/motion_preview.js?v=0.7.0";
+import { PureStillnessController } from "./modules/stillness.js?v=0.8.0";
+import { FrogRitualScheduler, renderExtraPropSvg } from "./modules/frog_rituals.js?v=0.8.0";
+import { CallVisionStreamer } from "./modules/call_vision.js?v=0.8.0";
+import { mountInlineMcpApp } from "./modules/mcp_app_card.js?v=0.8.0";
+import { mountCadViewerPane, mountMotionControlPane } from "./modules/motion_preview.js?v=0.8.0";
+import { createMagoStudioController } from "./modules/mago_studio.js?v=0.8.0";
 import {
   createAudioOverviewPlayer,
   createBrowserTakeoverPane,
@@ -10,7 +11,7 @@ import {
   createStudioWorkspacesPanel,
   createV4SettingsPanel,
   createVoiceCallControlsBar,
-} from "./modules/v4_workspaces.js?v=0.7.0";
+} from "./modules/v4_workspaces.js?v=0.8.0";
 
 const WS_PROTO = window.location.protocol === "https:" ? "wss:" : "ws:";
 const CALL_WS_URL = `${WS_PROTO}//${window.location.host}/api/v1/call/ws`;
@@ -2830,7 +2831,7 @@ const HELP_TOUR_ITEMS = [
     id: "gallery",
     title: "Gallery",
     subtab: "gal-browse",
-    purpose: "Local image (FLUX.2) and video (Wan 2.2) generation studios plus a searchable lightbox library.",
+    purpose: "Local image (Z-Image-Turbo / Chroma1) and video (Wan 2.2 / Mago Series) generation studios plus a searchable lightbox library.",
     bestFor: "Creating images, animating clips, remixing renders, or sending visuals back into Chat/Canvas.",
     controls: "Library lightbox (Favorite, Remix to Image, Animate to Video, Canvas, Download).",
   },
@@ -3722,6 +3723,10 @@ class FroggerWorkstationApp {
           }
           if (cadPane) cadPane.style.display = "none";
           if (motionPane) motionPane.style.display = "none";
+          if (studioId === "mago") {
+            this.magoStudioCtrl?.open();
+            return;
+          }
           if (studioId === "cad" && cadPane) {
             cadPane.style.display = "block";
             this._activeCadViewer = mountCadViewerPane(cadPane, {
@@ -3811,6 +3816,22 @@ class FroggerWorkstationApp {
         onStatusMessage: (msg, kind) => this.toast(msg, kind || "info"),
       });
       this.v4SettingsCtrl.refresh?.();
+    }
+
+    // 8. Frogger Mago Studio (AGPL-3.0 ComfyUI Long-Form Takeover Subapp)
+    this.magoStudioCtrl = createMagoStudioController({
+      toast: (msg, kind) => this.toast(msg, kind || "info"),
+      onOpenStateChange: (open) => {
+        if (open) {
+          this.frogRituals?.stop?.();
+        } else if (!document.body.classList.contains("pure-stillness")) {
+          this.frogRituals?.start?.();
+        }
+      },
+    });
+    const openMagoBtn = document.getElementById("fg-btn-open-mago");
+    if (openMagoBtn) {
+      openMagoBtn.onclick = () => this.magoStudioCtrl?.open();
     }
   }
 
@@ -4480,6 +4501,7 @@ class FroggerWorkstationApp {
                     <button class="fg-subtab" data-subtab="gal-vid">Video</button>
                   </div>
                   <div style="display:flex;gap:6px;align-items:center;">
+                    <button id="fg-btn-open-mago" class="fg-pill primary" type="button" title="Launch Full-Takeover Mago ComfyUI Film/Series Studio (AGPL-3.0)" style="padding:5px 10px;font-size:12px;">Mago Film Studio</button>
                     <input id="fg-media-search" class="fg-input" placeholder="Filter..." style="width:150px;padding:5px 9px;font-size:12px;" />
                     <select id="fg-media-type" class="fg-select" style="font-size:11.5px;">
                       <option value="all">All</option>
@@ -7264,8 +7286,9 @@ ${res.consensus || ""}`;
       { group: "Views", label: "Chat Workspace", sub: "View", run: () => this.switchTab("chat") },
       { group: "Views", label: "Build Studio", sub: "View", run: () => this.switchTab("build") },
       { group: "Views", label: "Media Gallery", sub: "View", run: () => this.switchTab("gallery") },
-      { group: "Views", label: "FLUX.2 Image Studio", sub: "Gallery", run: () => { this.switchTab("gallery"); this.activateSubtab?.("gallery", "gal-img"); } },
+      { group: "Views", label: "Z-Image / Chroma1 Image Studio", sub: "Gallery", run: () => { this.switchTab("gallery"); this.activateSubtab?.("gallery", "gal-img"); } },
       { group: "Views", label: "Wan 2.2 Video Studio", sub: "Gallery", run: () => { this.switchTab("gallery"); this.activateSubtab?.("gallery", "gal-vid"); } },
+      { group: "Views", label: "Mago Video Studio (ComfyUI Long-Form)", sub: "Takeover · AGPL-3.0", run: () => this.magoStudioCtrl?.open() },
       { group: "Views", label: "Agent Swarm Mission Control", sub: "View", run: () => this.switchTab("agents") },
       { group: "Views", label: "Knowledge & Persistent Memory", sub: "View", run: () => this.switchTab("knowledge") },
       { group: "Views", label: "Lab & Explore", sub: "View", run: () => this.switchTab("lab") },
