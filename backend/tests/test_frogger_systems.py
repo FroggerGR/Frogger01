@@ -18,6 +18,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -215,6 +216,7 @@ class TestDeferredTaskDaemon(unittest.TestCase):
                 self.assertEqual(job["status"], "queued")
 
                 done = await daemon.run_job_now(job["id"])
+                assert done is not None
                 self.assertEqual(done["status"], "completed")
                 self.assertEqual(len(rendered_scenes), 2)
 
@@ -238,9 +240,8 @@ class TestNonVerbalFrogAndOledParity(unittest.TestCase):
 
         oled_path = REPO_ROOT / "os" / "oled_boot" / "oled_mascot.py"
         spec = importlib.util.spec_from_file_location("oled_mascot_test", oled_path)
-        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
         mod = importlib.util.module_from_spec(spec)
-        assert spec and spec.loader
         spec.loader.exec_module(mod)
 
         # Render every activity and every prop on 256x128 canvas
@@ -311,10 +312,11 @@ class TestFastApiSystemsIntegration(unittest.TestCase):
                 )
                 self.assertEqual(r_job.status_code, 200)
 
-                r_deb = client.post(
-                    "/api/v1/debate/think_hard",
-                    json={"topic": "Best local quantization for 32GB LPDDR5", "max_rounds": 1},
-                )
+                with patch("frogger_backend.app.LLAMA_URL", "http://127.0.0.1:65599"):
+                    r_deb = client.post(
+                        "/api/v1/debate/think_hard",
+                        json={"topic": "Best local quantization for 32GB LPDDR5", "max_rounds": 1},
+                    )
                 self.assertEqual(r_deb.status_code, 200)
 
                 r_lan = client.get("/api/v1/system/lan")

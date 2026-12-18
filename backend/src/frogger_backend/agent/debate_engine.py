@@ -9,10 +9,12 @@ round, token, wall-time, and SoC thermal budgets with graceful early synthesis.
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import re
 import time
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger("frogger.debate_engine")
@@ -438,5 +440,271 @@ __all__ = [
     "DebateRound",
     "DebateStageResult",
     "LlmCallFn",
+    "ReasoningEffort",
     "ThinkHardDebateEngine",
+    "resolve_effort_routing",
+    "review_worktree_diff_with_confidence",
 ]
+
+
+class ReasoningEffort(StrEnum):
+    """User-facing reasoning effort dial controlling model routing and deliberation depth."""
+
+    LOW = "low"
+    BALANCED = "balanced"
+    HIGH = "high"
+    DEEP_THINK = "deep_think"
+
+    @classmethod
+    def from_str(
+        cls,
+        value: str | "ReasoningEffort" | None,
+        default: "ReasoningEffort | None" = None,
+    ) -> "ReasoningEffort":
+        fallback = default if default is not None else cls.BALANCED
+        if isinstance(value, cls):
+            return value
+        if not value or not isinstance(value, str):
+            return fallback
+        norm = value.strip().lower().replace("-", "_").replace(" ", "_")
+        for member in cls:
+            if member.value == norm:
+                return member
+        return fallback
+
+
+def resolve_effort_routing(
+    effort: str | ReasoningEffort | None,
+    active_model: str,
+    fast_model: str | None = None,
+) -> dict[str, Any]:
+    """Resolve model selection, thinking budget, and parallel debate branches from ReasoningEffort."""
+    resolved = ReasoningEffort.from_str(effort, default=ReasoningEffort.BALANCED)
+    fast = (fast_model or "").strip() or active_model
+
+    if resolved == ReasoningEffort.LOW:
+        return {
+            "effort": resolved.value,
+            "model": fast,
+            "enable_thinking": False,
+            "parallel_branches": 1,
+            "max_think_tokens": 0,
+            "debate_synthesize": False,
+            "temperature": 0.2,
+        }
+    if resolved == ReasoningEffort.BALANCED:
+        return {
+            "effort": resolved.value,
+            "model": active_model,
+            "enable_thinking": True,
+            "parallel_branches": 1,
+            "max_think_tokens": 1024,
+            "debate_synthesize": False,
+            "temperature": 0.4,
+        }
+    if resolved == ReasoningEffort.HIGH:
+        return {
+            "effort": resolved.value,
+            "model": active_model,
+            "enable_thinking": True,
+            "parallel_branches": 2,
+            "max_think_tokens": 2048,
+            "debate_synthesize": True,
+            "temperature": 0.6,
+        }
+    return {
+        "effort": resolved.value,
+        "model": active_model,
+        "enable_thinking": True,
+        "parallel_branches": 3,
+        "max_think_tokens": 4096,
+        "debate_synthesize": True,
+        "temperature": 0.7,
+    }
+
+
+_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+
+
+def _parse_json_payload(raw: Any) -> tuple[Any, bool]:
+    """Best-effort JSON extraction tolerating code fences and surrounding prose."""
+    if isinstance(raw, (dict, list)):
+        return raw, True
+    text = str(raw or "").strip()
+    if not text:
+        return None, False
+
+    candidates: list[str] = [text]
+    for m in _FENCE_RE.finditer(text):
+        inner = m.group(1).strip()
+        if inner:
+            candidates.append(inner)
+
+    obj_start, obj_end = text.find("{"), text.rfind("}")
+    arr_start, arr_end = text.find("["), text.rfind("]")
+    spans: list[tuple[int, int]] = []
+    if obj_start != -1 and obj_end > obj_start:
+        spans.append((obj_start, obj_end + 1))
+    if arr_start != -1 and arr_end > arr_start:
+        spans.append((arr_start, arr_end + 1))
+    spans.sort(key=lambda s: s[0])
+    for s, e in spans:
+        candidates.append(text[s:e])
+
+    for cand in candidates:
+        try:
+            return json.loads(cand), True
+        except Exception:
+            continue
+    return None, False
+
+
+def _normalize_confidence(raw_val: Any, default: int = 50) -> int:
+    if isinstance(raw_val, bool):
+        return 100 if raw_val else 0
+    if isinstance(raw_val, int):
+        return max(0, min(100, raw_val))
+    if isinstance(raw_val, float):
+        if 0.0 < raw_val < 1.0:
+            return max(0, min(100, round(raw_val * 100.0)))
+        return max(0, min(100, round(raw_val)))
+    if isinstance(raw_val, str):
+        cleaned = raw_val.strip().rstrip("%").strip()
+        try:
+            num = float(cleaned)
+            if 0.0 < num < 1.0 and "%" not in raw_val:
+                return max(0, min(100, round(num * 100.0)))
+            return max(0, min(100, round(num)))
+        except ValueError:
+            return default
+    return default
+
+
+async def _invoke_json_review_call(
+    llm_json_call: Callable[..., Any],
+    system_prompt: str,
+    user_prompt: str,
+) -> Any:
+    try:
+        sig = inspect.signature(llm_json_call)
+        pos_params = [
+            p
+            for p in sig.parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        has_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+        if len(pos_params) == 1 and not has_var_pos:
+            return await _maybe_await(llm_json_call(f"{system_prompt}\n\n{user_prompt}"))
+    except (TypeError, ValueError):
+        pass
+    return await _maybe_await(llm_json_call(system_prompt, user_prompt))
+
+
+_REVIEW_PASSES: tuple[tuple[str, str], ...] = (
+    (
+        "correctness",
+        (
+            "You are Pass 1 (Correctness Reviewer) inspecting a git diff. "
+            "Identify real bugs, broken invariants, off-by-one errors, unhandled edge cases, or contract mismatches. "
+            "Respond ONLY with JSON: {\"findings\": [{\"severity\": \"high|medium|low\", \"confidence\": 0-100, "
+            "\"file\": \"...\", \"line\": \"...\", \"title\": \"...\", \"description\": \"...\", \"suggestion\": \"...\"}]}."
+        ),
+    ),
+    (
+        "security_performance",
+        (
+            "You are Pass 2 (Security & Performance Reviewer) inspecting a git diff. "
+            "Identify injection flaws, path traversal, auth bypass, leaked secrets, blocking I/O on async paths, or resource leaks. "
+            "Respond ONLY with JSON: {\"findings\": [{\"severity\": \"critical|high|medium|low\", \"confidence\": 0-100, "
+            "\"file\": \"...\", \"line\": \"...\", \"title\": \"...\", \"description\": \"...\", \"suggestion\": \"...\"}]}."
+        ),
+    ),
+)
+
+
+async def review_worktree_diff_with_confidence(
+    diff_text: str,
+    llm_json_call: Callable[..., Any],
+    min_confidence: int = 65,
+) -> dict[str, Any]:
+    """Run a 2-pass diff review (Correctness + Security/Performance) and filter findings below ``min_confidence``."""
+    threshold = max(0, min(100, int(min_confidence)))
+    cleaned_diff = (diff_text or "").strip()
+    if not cleaned_diff:
+        return {
+            "findings": [],
+            "total_raw_findings": 0,
+            "filtered_out": 0,
+            "min_confidence": threshold,
+            "passes": [],
+            "summary": "Empty diff; no issues found.",
+        }
+
+    kept_findings: list[dict[str, Any]] = []
+    pass_summaries: list[dict[str, Any]] = []
+    total_raw = 0
+    filtered_out = 0
+
+    user_prompt = f"Review the following unified git diff:\n\n```diff\n{cleaned_diff[:24000]}\n```"
+
+    for pass_name, sys_prompt in _REVIEW_PASSES:
+        raw_resp = await _invoke_json_review_call(llm_json_call, sys_prompt, user_prompt)
+        parsed, parse_ok = _parse_json_payload(raw_resp)
+
+        raw_items: list[Any] = []
+        if isinstance(parsed, list):
+            raw_items = parsed
+        elif isinstance(parsed, dict):
+            for key in ("findings", "issues", "results"):
+                val = parsed.get(key)
+                if isinstance(val, list):
+                    raw_items = val
+                    break
+            else:
+                if "title" in parsed or "description" in parsed:
+                    raw_items = [parsed]
+
+        pass_raw = 0
+        pass_kept = 0
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            pass_raw += 1
+            total_raw += 1
+            conf = _normalize_confidence(item.get("confidence"), default=50)
+            if conf < threshold:
+                filtered_out += 1
+                continue
+            pass_kept += 1
+            kept_findings.append(
+                {
+                    "pass": pass_name,
+                    "severity": str(item.get("severity") or "medium").strip().lower(),
+                    "confidence": conf,
+                    "file": str(item.get("file") or ""),
+                    "line": item.get("line"),
+                    "title": str(
+                        item.get("title") or item.get("summary") or item.get("issue") or "Finding"
+                    ).strip(),
+                    "description": str(item.get("description") or item.get("detail") or "").strip(),
+                    "suggestion": str(item.get("suggestion") or item.get("fix") or "").strip(),
+                }
+            )
+
+        pass_summaries.append(
+            {
+                "name": pass_name,
+                "raw_count": pass_raw,
+                "kept_count": pass_kept,
+                "parse_ok": parse_ok,
+            }
+        )
+
+    kept_findings.sort(key=lambda f: int(f.get("confidence", 0)), reverse=True)
+    return {
+        "findings": kept_findings,
+        "total_raw_findings": total_raw,
+        "filtered_out": filtered_out,
+        "min_confidence": threshold,
+        "passes": pass_summaries,
+    }

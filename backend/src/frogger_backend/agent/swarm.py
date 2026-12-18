@@ -27,9 +27,7 @@ from frogger_backend.schemas.mascot import FrogActivity, MascotStateEvent
 
 
 def _parse_tool_args_dict(raw_args: Any) -> dict[str, Any]:
-    parsed = safe_parse_tool_args(raw_args)
-    if isinstance(parsed, tuple) and parsed:
-        parsed = parsed[0]
+    parsed, _ = safe_parse_tool_args(raw_args)
     return parsed if isinstance(parsed, dict) else {}
 
 
@@ -408,6 +406,7 @@ class FroggerSwarmOrchestrator:
         model_catalog_fn: Any = None,
         tool_registry: Any = None,
         model_lease: Any = None,
+        skill_registry: Any = None,
         llm_http: httpx.AsyncClient | None = None,
         external_http: httpx.AsyncClient | None = None,
     ) -> None:
@@ -423,6 +422,7 @@ class FroggerSwarmOrchestrator:
         self._model_catalog_fn = model_catalog_fn
         self._tool_registry = tool_registry
         self._model_lease = model_lease
+        self._skill_registry = skill_registry
         init_concurrency = 2
         if self._store is not None and hasattr(self._store, "get_setting"):
             try:
@@ -457,6 +457,9 @@ class FroggerSwarmOrchestrator:
 
     def set_model_lease(self, model_lease: Any) -> None:
         self._model_lease = model_lease
+
+    def set_skill_registry(self, skill_registry: Any) -> None:
+        self._skill_registry = skill_registry
 
     def set_http_clients(
         self,
@@ -1741,6 +1744,15 @@ class FroggerSwarmOrchestrator:
             "Execute your objective directly and concisely; only ask the user if instructions are genuinely ambiguous."
         )
         sys_sections.append(persona)
+        if self._skill_registry is not None and hasattr(self._skill_registry, "match_for_prompt"):
+            try:
+                matched_skills = self._skill_registry.match_for_prompt(spec.objective, max_skills=2)
+                for sk in matched_skills:
+                    body = getattr(sk, "body_markdown", "")
+                    if body:
+                        sys_sections.append(f"[Skill Playbook: {getattr(sk, 'name', sk.slug)}]\n{body[:3000]}")
+            except Exception:
+                pass
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": "\n\n".join(sys_sections)},
             {"role": "user", "content": spec.objective},

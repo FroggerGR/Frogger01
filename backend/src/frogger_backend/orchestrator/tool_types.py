@@ -33,7 +33,7 @@ class CapabilityTier(str, Enum):
     L0_L4 = "L0-L4"
 
     @classmethod
-    def from_str(cls, value: str | "CapabilityTier" | None, default: "CapabilityTier" = None) -> "CapabilityTier":
+    def from_str(cls, value: str | "CapabilityTier" | None, default: "CapabilityTier | None" = None) -> "CapabilityTier":
         """Parse a tier string (case-insensitive, tolerant of underscore/slash variants)."""
         fallback = default if default is not None else cls.L1
         if isinstance(value, cls):

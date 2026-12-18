@@ -248,7 +248,7 @@ def build_systems_router(
             "research_later": DeferredPriority.RESEARCH_LATER,
             "overnight": DeferredPriority.OVERNIGHT,
         }
-        priority = prio_map.get(str(prio_raw).lower(), DeferredPriority.RESEARCH_LATER)
+        priority: int | DeferredPriority = prio_map.get(str(prio_raw).lower(), DeferredPriority.RESEARCH_LATER)
         if isinstance(prio_raw, int):
             priority = prio_raw
         job = deferred_daemon.enqueue(

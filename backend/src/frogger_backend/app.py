@@ -15,7 +15,7 @@ import zipfile
 from contextlib import AsyncExitStack, asynccontextmanager
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 from urllib.parse import urlparse
 
 import httpx
@@ -35,20 +35,32 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-try:
-    from pypdf import PdfReader
-except ImportError:
-    PdfReader = None  # type: ignore[assignment]
-
 from frogger_backend import __version__
-from frogger_backend.agent.debate_engine import ThinkHardDebateEngine
-from frogger_backend.agent.sandbox_tools import FroggerShellTool, SandboxAppBuilder
+from frogger_backend.agent.debate_engine import (
+    ReasoningEffort,
+    ThinkHardDebateEngine,
+    resolve_effort_routing,
+    review_worktree_diff_with_confidence,
+)
+from frogger_backend.agent.sandbox_tools import (
+    FroggerShellTool,
+    SandboxAppBuilder,
+    cad_render,
+    create_agent_worktree,
+    game_scaffold,
+    get_worktree_diff,
+    office_export,
+    render_motion_explainer,
+)
 from frogger_backend.agent.swarm import (
     AgentSpawnSpec,
     FroggerSwarmOrchestrator,
     resolve_repo_root,
 )
+from frogger_backend.api.routes_audio_overview import build_audio_overview_router
+from frogger_backend.api.routes_sites import build_sites_router
 from frogger_backend.api.routes_systems import build_systems_router
+from frogger_backend.api.routes_v4 import V4RouterDeps, build_v4_router
 from frogger_backend.core.config import get_config, resolve_binary
 from frogger_backend.core.events import EventBus
 from frogger_backend.core.graph_memory import GraphMemoryStore
@@ -68,6 +80,7 @@ from frogger_backend.core.store import (
 from frogger_backend.core.system_advisor import (
     TARGET_PROFILES,
     analyze_host_models,
+    resolve_preset_recommendations,
 )
 from frogger_backend.core.thermal import PowerThermalController as CorePowerThermalController
 from frogger_backend.core.thermal import (
@@ -77,16 +90,19 @@ from frogger_backend.core.thermal import (
 from frogger_backend.core.world_model import PersonalWorldModel
 from frogger_backend.orchestrator.computer_tools import (
     VALID_COMPUTER_ACCESS_MODES,
+    VisualBrowserManager,
     get_computer_access_mode,
     register_computer_tools,
 )
 from frogger_backend.orchestrator.deferred_daemon import DeferredTaskDaemon
+from frogger_backend.orchestrator.mcp_bridge import McpBridge
 from frogger_backend.orchestrator.model_lease import ModelLeaseManager
 from frogger_backend.orchestrator.ota_updater import GitHubAndModelOtaUpdater
 from frogger_backend.orchestrator.runners.diffusion import DiffusionRunner
 from frogger_backend.orchestrator.runners.npu_accelerator import NpuAcceleratorRunner
 from frogger_backend.orchestrator.runners.npu_audio import NpuAudioRunner
 from frogger_backend.orchestrator.runners.npu_desktop_guard import get_preferred_llm_backend, npu_available
+from frogger_backend.orchestrator.skill_loader import SkillRegistry
 from frogger_backend.orchestrator.systems_tools import register_phase2_tools
 from frogger_backend.orchestrator.tool_registry import (
     FeatureHandoff,
@@ -97,7 +113,16 @@ from frogger_backend.orchestrator.tool_registry import (
     safe_parse_tool_args,
 )
 from frogger_backend.schemas.mascot import FrogActivity, MascotStateEvent
+from frogger_backend.voice.audio_overview import AudioOverviewBuilder
 from frogger_backend.voice.call_session import NpuVoiceCallManager
+
+PdfReader: Any
+try:
+    from pypdf import PdfReader as _PyPdfReader
+
+    PdfReader = _PyPdfReader
+except ImportError:
+    PdfReader = None
 
 logger = logging.getLogger("frogger.api")
 if PdfReader is None:
@@ -338,11 +363,14 @@ def _get_llm_target(use_cloud: bool = False, default_model: str = "qwen4-35b-a3b
 def _masked_settings() -> dict[str, Any]:
     s = dict(store.get_all_settings())
     raw_key = str(s.pop("cloud_api_key", "") or "")
+    raw_hf = str(s.pop("hf_token", "") or "")
     mode = str(s.get("cloud_routing_mode", "local_only"))
     base_url = str(s.get("cloud_base_url", "") or "").strip()
     s["cloud_routing_mode"] = mode
     s["cloud_api_key_set"] = bool(raw_key)
     s["cloud_api_key_masked"] = f"••••{raw_key[-4:]}" if len(raw_key) >= 4 else ("••••" if raw_key else "")
+    s["hf_token_set"] = bool(raw_hf)
+    s["hf_token_masked"] = f"••••{raw_hf[-4:]}" if len(raw_hf) >= 4 else ("••••" if raw_hf else "")
     s["local_only"] = mode != "allow_cloud"
     s["cloud_enabled"] = bool(mode == "allow_cloud" and raw_key and base_url)
     s["system_prompt"] = store.get_system_prompt()
@@ -376,6 +404,7 @@ ota_updater = GitHubAndModelOtaUpdater(
     event_bus=event_bus,
     github_repo=os.environ.get("FROGGER_GITHUB_REPO", "FroggerGR/Frogger01"),
     models_dir=MODELS_DIR,
+    hf_token_provider=lambda: str(store.get_setting("hf_token") or ""),
 )
 diffusion_runner = DiffusionRunner(
     sd_binary=resolve_binary("sd-cli", "/usr/local/bin/sd-cli", frogger_cfg.bin_dir),
@@ -474,6 +503,7 @@ async def _phase2_llm_call(
         "temperature": float(kwargs.get("temperature", 0.35)),
         "max_tokens": int(kwargs.get("max_tokens", max_tokens)),
         "stream": False,
+        "chat_template_kwargs": {"enable_thinking": bool(enable_thinking)},
     }
     try:
         resp = await client.post(f"{LLAMA_URL}/v1/chat/completions", json=payload, timeout=90.0)
@@ -553,6 +583,13 @@ def get_available_models() -> list[dict[str, Any]]:
             "fit_note": advice.get("fit_note"),
             "recommended_args": advice.get("recommended_args"),
             "recommended_cli": advice.get("recommended_cli"),
+            "gate_status": advice.get("gate_status"),
+            "gate_reason": advice.get("gate_reason"),
+            "download_locked": bool(advice.get("download_locked", False)),
+            "hf_gated": bool(item.get("hf_gated") or advice.get("hf_gated")),
+            "paired_assets": item.get("paired_assets") or advice.get("paired_assets") or [],
+            "effective_runtime_backend": advice.get("effective_runtime_backend"),
+            "tier": advice.get("tier") or item.get("tier"),
         }
         if mid:
             seen_ids.add(mid)
@@ -669,6 +706,17 @@ swarm_orchestrator = FroggerSwarmOrchestrator(
     llm_http=_get_llm_http(),
     external_http=_get_external_http(),
 )
+skill_registry = SkillRegistry(DATA_DIR / "skills")
+skill_registry.scan()
+swarm_orchestrator.set_skill_registry(skill_registry)
+visual_browser_mgr = VisualBrowserManager(
+    event_bus=event_bus,
+    state_dir=DATA_DIR / "browser",
+)
+audio_overview_builder = AudioOverviewBuilder(
+    llama_url=LLAMA_URL,
+    out_dir=frogger_cfg.media_dir / "overviews",
+)
 voice_call_manager = NpuVoiceCallManager(
     event_bus=event_bus,
     llama_url=LLAMA_URL,
@@ -679,6 +727,7 @@ voice_call_manager = NpuVoiceCallManager(
     state_store=store,
     llm_router=_get_llm_target,
     llm_http=_get_llm_http(),
+    overviews_dir=frogger_cfg.media_dir / "overviews",
 )
 tool_registry = UniversalToolRegistry(
     store=store,
@@ -691,6 +740,13 @@ tool_registry = UniversalToolRegistry(
     model_lease=model_lease,
     llm_router=_get_llm_target,
     model_catalog_fn=get_available_models,
+)
+mcp_bridge = McpBridge(
+    data_dir=DATA_DIR,
+    tool_registry=tool_registry,
+    skill_registry=skill_registry,
+    deferred_daemon=deferred_daemon,
+    event_bus=event_bus,
 )
 swarm_orchestrator.set_tool_registry(tool_registry)
 voice_call_manager.set_tool_registry(tool_registry)
@@ -1124,6 +1180,10 @@ async def lifespan(_: FastAPI):
     await npu_runner.start()
     await npu_accelerator.start()
     await deferred_daemon.start()
+    try:
+        await mcp_bridge.connect_all()
+    except Exception as _mcp_exc:
+        logger.debug("Initial MCP connect skipped: %s", _mcp_exc)
     if lan_manager.is_lan_enabled():
         lan_manager.start_mdns()
     poll_task = asyncio.create_task(_periodic_github_poll())
@@ -1141,6 +1201,12 @@ async def lifespan(_: FastAPI):
         poll_task.cancel()
         workflow_task.cancel()
         thermal_task.cancel()
+        await asyncio.gather(
+            *(t for t in (boot_sync_task, poll_task, workflow_task, thermal_task) if t is not None),
+            return_exceptions=True,
+        )
+        await mcp_bridge.shutdown()
+        await visual_browser_mgr.close_all()
         await tool_registry.shutdown()
         await shell_tool.reset_notebook_kernel()
         await voice_call_manager.shutdown()
@@ -1161,6 +1227,16 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Frogger 1 Local AI Workstation", version=__version__, lifespan=lifespan)
 app.add_middleware(LanGateMiddleware, lan_manager=lan_manager)
+
+
+@app.middleware("http")
+async def _no_cache_ui_assets(request: Request, call_next: Any) -> Response:
+    response = await call_next(request)
+    path = request.url.path or "/"
+    if path in ("/", "/index.html", "/manifest.webmanifest") or path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
 
 
 # --- TLS Cert & PWA Manifest ---
@@ -1197,6 +1273,7 @@ class ChatStreamRequest(BaseModel):
     parent_id: str | None = None
     regenerate_msg_id: str | None = None
     mode: str = "chat"  # chat | think | deep_research | build
+    effort: str = "balanced"  # low | balanced | high | deep_think
     image_ref: str | None = None
     use_cloud: bool = False
     canvas_context: dict[str, Any] | None = None
@@ -1426,10 +1503,16 @@ async def stream_chat_turn(req: ChatStreamRequest):
         sys_parts.append("Strict Uploaded Docs mode is active: if the answer is not in retrieved docs, say so clearly.")
 
     rmode = conv.get("reasoning_mode", "standard")
+    effort_enum = ReasoningEffort.from_str(getattr(req, "effort", "balanced"))
+    effort_route = resolve_effort_routing(
+        effort_enum,
+        active_model=str(conv.get("model_id") or "qwen4-35b-a3b"),
+        fast_model="qwen3.5-2b-abliterated",
+    )
     eff_rmode = (
         "think_hard"
-        if (req.mode == "think_hard" or rmode == "think_hard")
-        else ("think" if (req.mode == "think" or rmode == "think") else "standard")
+        if (req.mode == "think_hard" or rmode == "think_hard" or effort_enum in (ReasoningEffort.HIGH, ReasoningEffort.DEEP_THINK))
+        else ("think" if (req.mode == "think" or rmode == "think") else ("low" if effort_enum == ReasoningEffort.LOW else "standard"))
     )
     if eff_rmode == "think_hard":
         sys_parts.append(
@@ -1441,6 +1524,15 @@ async def stream_chat_turn(req: ChatStreamRequest):
             "Chain-of-Draft: Inside <think>...</think>, keep reasoning ultra-concise (5 words max per step), "
             "then give your direct final answer."
         )
+    if effort_route.get("debate_synthesize"):
+        sys_parts.append(
+            "Deep Think Mode: Evaluate 3 distinct angles, critique potential edge cases, and synthesize one verified answer."
+        )
+
+    matched_skills = skill_registry.match_for_prompt(prompt_text, max_skills=2)
+    for sk in matched_skills:
+        if sk.body_markdown:
+            sys_parts.append(f"[Matched Skill Playbook: {sk.name}]\n{sk.body_markdown[:3000]}")
 
     matched_kw_workflows = _match_keyword_workflows(prompt_text)
     for mwf in matched_kw_workflows:
@@ -2907,7 +2999,8 @@ async def run_workflow(wf_id: str) -> dict[str, Any]:
 
 @app.get("/api/v1/tools/registry")
 async def get_tool_registry(surface: str = "chat") -> list[dict[str, Any]]:
-    return tool_registry.catalog_summary(surface)
+    valid_surface = surface if surface in ("chat", "voice", "swarm", "workflow") else "chat"
+    return tool_registry.catalog_summary(cast(Literal["chat", "voice", "swarm", "workflow"], valid_surface))
 
 
 @app.get("/api/v1/tools/custom")
@@ -2986,20 +3079,33 @@ async def system_telemetry() -> dict[str, Any]:
 async def get_system_model_advisor(
     profile: str | None = None,
     refresh: bool = False,
+    preset: str | None = None,
+    advanced_override: bool = False,
 ) -> dict[str, Any]:
     stored_profile = str(store.get_setting("advisor_target_profile") or "auto").strip() or "auto"
     chosen = (profile or stored_profile or "auto").strip()
     if chosen not in TARGET_PROFILES:
         chosen = "auto"
+    eff_override = advanced_override or bool(store.get_setting("advisor_advanced_override", False))
+    inv = ota_updater.get_inventory()
     advisor = analyze_host_models(
-        ota_updater.get_inventory(),
+        inv,
         profile=chosen,
         models_dir=MODELS_DIR,
         force_refresh=refresh,
+        advanced_override=eff_override,
     )
+    if preset:
+        advisor["selected_preset"] = resolve_preset_recommendations(
+            inv,
+            advisor.get("target_profile") or advisor.get("hardware") or {},
+            preset,
+            advanced_override=eff_override,
+        )
     return {
         **advisor,
         "stored_profile": stored_profile,
+        "advanced_override": eff_override,
         "active_llm_model": str(store.get_setting("active_llm_model") or "").strip(),
         "mobile_edge_model": str(store.get_setting("mobile_edge_model") or "").strip(),
     }
@@ -3257,7 +3363,10 @@ async def health() -> dict[str, Any]:
 
 
 @app.post("/api/v1/system/models/{model_id}/download")
-async def download_manifest_model(model_id: str) -> dict[str, Any]:
+async def download_manifest_model(
+    model_id: str,
+    advanced_override: bool = False,
+) -> dict[str, Any]:
     inventory = ota_updater.get_inventory()
     entry = next((m for m in inventory if str(m.get("id")) == model_id), None)
     if entry is None:
@@ -3267,6 +3376,20 @@ async def download_manifest_model(model_id: str) -> dict[str, Any]:
     if entry.get("downloading"):
         return {"status": "downloading", "model_id": model_id, "name": entry.get("name", model_id)}
 
+    eff_override = advanced_override or bool(store.get_setting("advisor_advanced_override", False))
+    advisor = analyze_host_models(inventory, profile="auto", models_dir=MODELS_DIR, advanced_override=eff_override)
+    scored = next((m for m in advisor.get("scored_models", []) if str(m.get("id")) == model_id), None)
+    if scored and scored.get("download_locked") and not eff_override:
+        raise HTTPException(
+            409,
+            detail=f"Model '{model_id}' is RED-gated for this host ({scored.get('gate_reason') or 'insufficient RAM/disk'}). Enable advanced_override=true to force.",
+        )
+    if entry.get("hf_gated") and not str(store.get_setting("hf_token") or "").strip():
+        raise HTTPException(
+            401,
+            detail=f"Model '{model_id}' requires a HuggingFace token (hf_gated). Save your HF token in Settings first.",
+        )
+
     has_url = bool(str(entry.get("url") or "").strip())
     has_hf = bool(str(entry.get("hf_repo") or "").strip() and str(entry.get("filename") or "").strip())
     if not has_url and not has_hf:
@@ -3274,7 +3397,11 @@ async def download_manifest_model(model_id: str) -> dict[str, Any]:
 
     async def _run_download() -> None:
         try:
-            final_path = await ota_updater.download_model(entry, resolve_repo=True)
+            final_path = await ota_updater.download_model(
+                entry,
+                resolve_repo=True,
+                advanced_override=eff_override,
+            )
             if entry.get("role") == "llm":
                 await _ensure_local_llama_running(final_path)
         except Exception as exc:
@@ -3536,6 +3663,7 @@ register_computer_tools(
     shell_tool=shell_tool,
     swarm=swarm_orchestrator,
     event_bus=event_bus,
+    browser_manager=visual_browser_mgr,
 )
 app.include_router(
     build_systems_router(
@@ -3546,6 +3674,162 @@ app.include_router(
         debate_engine=debate_engine,
         power_controller=power_controller,
         event_bus=event_bus,
+    )
+)
+app.include_router(build_sites_router(DATA_DIR, store=store))
+app.include_router(
+    build_audio_overview_router(
+        audio_overview_builder,
+        store,
+        event_bus,
+        frogger_cfg.media_dir / "overviews",
+    )
+)
+class _V4WorktreeAdapter:
+    """Thin adapter connecting V4 router worktree requests to sandbox_tools."""
+
+    def __init__(self, sandbox_dir: Path, fallback_repo: Path) -> None:
+        self._sandbox_dir = sandbox_dir
+        self._fallback_repo = fallback_repo
+
+    def _repo_for(self, slug: str) -> Path:
+        for cand in (
+            self._sandbox_dir / "repos" / slug,
+            self._sandbox_dir / "apps" / slug,
+        ):
+            if (cand / ".git").exists():
+                return cand
+        return self._fallback_repo
+
+    async def create(self, slug: str, agent_id: str) -> dict[str, Any]:
+        return await create_agent_worktree(self._repo_for(slug), agent_id)
+
+    async def get_diff(self, slug: str, agent_id: str) -> dict[str, Any]:
+        res = await get_worktree_diff(self._repo_for(slug), agent_id)
+        if res.get("status") == "error" and "Worktree not found" in str(res.get("error") or ""):
+            return {
+                "slug": slug,
+                "agent_id": agent_id,
+                "status": "clean",
+                "diff": "",
+                "files": [],
+                "summary": "Clean worktree (no active agent branch yet).",
+            }
+        return {"slug": slug, "agent_id": agent_id, **res}
+
+
+async def _v4_diff_reviewer(
+    slug: str,
+    agent_id: str,
+    diff_text: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    min_conf = int(payload.get("min_confidence", 65))
+    res = await review_worktree_diff_with_confidence(
+        diff_text,
+        lambda p: _phase2_llm_call([{"role": "user", "content": p}], enable_thinking=False),
+        min_confidence=min_conf,
+    )
+    return {"slug": slug, "agent_id": agent_id, "diff": diff_text, **res}
+
+
+async def _v4_cad_renderer(body: dict[str, Any]) -> dict[str, Any]:
+    source = str(body.get("code") or body.get("source") or body.get("script") or "").strip()
+    if not source:
+        source = "cube([10, 10, 10]);"
+    return await cad_render(
+        source,
+        slug=str(body.get("slug") or "cad-model"),
+        engine=str(body.get("engine") or "auto"),
+        out_dir=DATA_DIR / "sandbox" / "cad",
+        convert_glb=bool(body.get("convert_glb", True)),
+    )
+
+
+async def _v4_game_scaffolder(body: dict[str, Any]) -> dict[str, Any]:
+    slug = str(body.get("slug") or "mini-game").strip() or "mini-game"
+    title = str(body.get("title") or slug).strip() or slug
+    engine = str(body.get("engine") or body.get("preset") or "phaser3").strip() or "phaser3"
+    return await game_scaffold(
+        slug,
+        title,
+        engine=engine,
+        media_dir=frogger_cfg.media_dir,
+        sandbox_dir=DATA_DIR / "sandbox",
+    )
+
+
+async def _v4_office_exporter(body: dict[str, Any]) -> dict[str, Any]:
+    fmt = str(body.get("format") or body.get("fmt") or "docx").strip().lower()
+    slug = str(body.get("slug") or body.get("title") or "document").strip() or "document"
+    filename = str(body.get("filename") or f"{slug}.{fmt}")
+    raw_content = body.get("content")
+    content_dict = (
+        raw_content
+        if isinstance(raw_content, dict)
+        else {"title": str(body.get("title") or slug), "body": str(raw_content or "")}
+    )
+    return await office_export(
+        filename,
+        fmt=fmt,
+        content=content_dict,
+        out_dir=frogger_cfg.media_dir / "office",
+        convert_pdf=bool(body.get("convert_pdf", True)),
+    )
+
+
+async def _v4_motion_renderer(body: dict[str, Any]) -> dict[str, Any]:
+    slug = str(body.get("slug") or body.get("title") or "motion-clip").strip() or "motion-clip"
+    raw_params = body.get("params")
+    params_dict: dict[str, Any] = (
+        dict(raw_params)
+        if isinstance(raw_params, dict)
+        else {"title": str(body.get("title") or slug), "fps": int(body.get("fps") or 60)}
+    )
+    return await render_motion_explainer(
+        slug,
+        engine=str(body.get("engine") or "manim"),
+        params=params_dict,
+        script_source=body.get("script") or body.get("script_source"),
+        out_format=str(body.get("out_format") or body.get("format") or "mp4"),
+        media_dir=frogger_cfg.media_dir,
+    )
+
+
+async def _v4_audio_generator(body: dict[str, Any]) -> dict[str, Any]:
+    mode = str(body.get("mode") or "music").strip().lower()
+    default_model = "audio-ldm-sfx" if mode == "sfx" else "ace-step-1.5"
+    return await diffusion_runner.generate_audio(
+        prompt=str(body.get("prompt") or ""),
+        model_id=str(body.get("model_id") or default_model),
+        duration_sec=float(body.get("duration_sec") or 10.0),
+        seed=int(body["seed"]) if body.get("seed") is not None else None,
+    )
+
+
+app.include_router(
+    build_v4_router(
+        V4RouterDeps(
+            data_dir=DATA_DIR,
+            sandbox_dir=DATA_DIR / "sandbox",
+            media_dir=frogger_cfg.media_dir,
+            store=store,
+            event_bus=event_bus,
+            lan_manager=lan_manager,
+            mcp_bridge=mcp_bridge,
+            tool_registry=tool_registry,
+            skill_registry=skill_registry,
+            deferred_daemon=deferred_daemon,
+            browser_manager=visual_browser_mgr,
+            worktree_manager=_V4WorktreeAdapter(DATA_DIR / "sandbox", _REPO_ROOT),
+            diff_reviewer=_v4_diff_reviewer,
+            cad_renderer=_v4_cad_renderer,
+            game_scaffolder=_v4_game_scaffolder,
+            office_exporter=_v4_office_exporter,
+            motion_renderer=_v4_motion_renderer,
+            audio_generator=_v4_audio_generator,
+            llm_router=_get_llm_target,
+        )
     )
 )
 

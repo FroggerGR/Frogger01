@@ -332,6 +332,15 @@ def _draw_oled_prop(draw: ImageDraw.ImageDraw, prop: str, cx: int, cy: int, tick
         draw.polygon([(ox - 9, oy + 2), (ox, oy - 9), (ox + 10, oy - 1), (ox + 1, oy + 7)], fill=230, outline=255)
         draw.line((ox - 9, oy + 2, ox + 10, oy - 1), fill=40)
         draw.line((ox, oy - 9, ox + 1, oy + 7), fill=40)
+    elif prop == "binoculars":
+        bx, by = cx + 34, cy - 8
+        draw.ellipse((bx - 10, by - 5, bx - 1, by + 4), fill=210, outline=255)
+        draw.ellipse((bx + 1, by - 5, bx + 10, by + 4), fill=210, outline=255)
+        draw.line((bx - 2, by - 1, bx + 2, by - 1), fill=255, width=2)
+    elif prop == "boom_mic":
+        mx, my = cx + 36, cy - 12
+        draw.line((mx - 8, my + 18, mx + 2, my - 2), fill=220, width=2)
+        draw.rounded_rectangle((mx - 2, my - 7, mx + 7, my + 1), radius=3, fill=240, outline=255)
 
 
 def render_frog_frame(state: dict[str, Any], tick: int) -> Image.Image:

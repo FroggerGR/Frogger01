@@ -97,8 +97,8 @@ def register_phase2_tools(
                 attributes=args.get("attributes") if isinstance(args.get("attributes"), dict) else None,
                 confidence=float(args.get("confidence", 0.8)),
                 salience=float(args.get("salience", 0.65)),
-                actor=f"agent:{ctx.source}",
-                source_ref=str(ctx.conv_id or ctx.source),
+                actor=f"agent:{ctx.surface}",
+                source_ref=str(ctx.conv_id or ctx.surface),
                 expected_revision=args.get("expected_revision"),
                 note=str(args.get("note") or ""),
             )
@@ -147,7 +147,7 @@ def register_phase2_tools(
                 rel_type=rel,
                 weight=float(args.get("weight", 0.8)),
                 evidence=str(args.get("evidence") or ""),
-                actor=f"agent:{ctx.source}",
+                actor=f"agent:{ctx.surface}",
             )
             return _ok("wm_link", f"Linked {src} -[{rel}]-> {dst}.", r.model_dump())
         except Exception as exc:
@@ -181,7 +181,7 @@ def register_phase2_tools(
         if not loop_id:
             return _err("wm_resolve_loop", "Missing 'loop_id'.")
         try:
-            lp = world_model.resolve_open_loop(loop_id, resolution=str(args.get("resolution") or "Resolved"), actor=f"agent:{ctx.source}")
+            lp = world_model.resolve_open_loop(loop_id, resolution=str(args.get("resolution") or "Resolved"), actor=f"agent:{ctx.surface}")
             return _ok("wm_resolve_loop", f"Resolved open loop '{lp.title}'.", lp.model_dump())
         except Exception as exc:
             return _err("wm_resolve_loop", str(exc))
@@ -269,7 +269,7 @@ def register_phase2_tools(
             level=int(args.get("level", 0)),
             topic=str(args.get("topic") or ""),
             importance=float(args.get("importance", 0.65)),
-            source_ref=str(ctx.conv_id or ctx.source),
+            source_ref=str(ctx.conv_id or ctx.surface),
         )
         return _ok("gm_upsert_node", f"Saved graph memory node '{title}' (level {node.get('level', 0)}).", node)
 

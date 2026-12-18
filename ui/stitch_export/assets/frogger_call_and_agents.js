@@ -1,3 +1,17 @@
+import { PureStillnessController } from "./modules/stillness.js?v=0.7.0";
+import { FrogRitualScheduler, renderExtraPropSvg } from "./modules/frog_rituals.js?v=0.7.0";
+import { CallVisionStreamer } from "./modules/call_vision.js?v=0.7.0";
+import { mountInlineMcpApp } from "./modules/mcp_app_card.js?v=0.7.0";
+import { mountCadViewerPane, mountMotionControlPane } from "./modules/motion_preview.js?v=0.7.0";
+import {
+  createAudioOverviewPlayer,
+  createBrowserTakeoverPane,
+  createReasoningEffortDial,
+  createStudioWorkspacesPanel,
+  createV4SettingsPanel,
+  createVoiceCallControlsBar,
+} from "./modules/v4_workspaces.js?v=0.7.0";
+
 const WS_PROTO = window.location.protocol === "https:" ? "wss:" : "ws:";
 const CALL_WS_URL = `${WS_PROTO}//${window.location.host}/api/v1/call/ws`;
 const EVENTS_WS_URL = `${WS_PROTO}//${window.location.host}/api/v1/ws`;
@@ -39,7 +53,7 @@ const CAPABILITY_TIERS = {
 const AGENT_PRESETS = [
   { role: "clone", name: "Clone Analyst [L0]", objective: "Reason over local context and synthesize a concise answer." },
   { role: "researcher", name: "Deep Researcher [L0]", objective: "Conduct multi-step investigation and compile a cited report." },
-  { role: "image", name: "FLUX.2 Concept Artist [L1]", objective: "Render high-resolution concept art on Mali Vulkan GPU." },
+  { role: "image", name: "Chroma1 / Z-Image Concept Artist [L1]", objective: "Render high-resolution concept art on Mali Vulkan GPU." },
   { role: "video", name: "Wan 2.2 Video Director [L1]", objective: "Generate a 5-second cinematic motion clip." },
   { role: "voice", name: "Kokoro Voice Synth [L1]", objective: "Synthesize spoken audio via Zhouyi Z3 NPU." },
   { role: "notebook", name: "Python Data Analyst [L1]", objective: "Run statistical computations in the stateful notebook." },
@@ -781,12 +795,18 @@ function frogActorSvg(id = "frog-actor", size = 112, stateOrVariant = "idle") {
         <path class="frog-wave-arc" d="M114 55 Q120 58 118 65" fill="none" stroke="#00E5FF" stroke-width="1.6" stroke-linecap="round"/>
       </g>`;
   } else if (prop === "origami") {
-    frontProps = `
-      <g class="frog-props frog-prop-float">
-        <polygon points="91,76 104,61 117,71 105,83" fill="#E6EDF3" stroke="#162212" stroke-width="1.6" stroke-linejoin="round"/>
-        <line x1="91" y1="76" x2="117" y2="71" stroke="#00E5FF" stroke-width="1.3"/>
-        <line x1="104" y1="61" x2="105" y2="83" stroke="#8B98A9" stroke-width="1.2"/>
-      </g>`;
+    frontProps = renderExtraPropSvg(prop);
+  } else if (
+    prop === "binoculars" ||
+    prop === "boom_mic" ||
+    prop === "fireflies" ||
+    prop === "teacup" ||
+    prop === "constellation" ||
+    prop === "crystal_prism" ||
+    prop === "leaf_umbrella"
+  ) {
+    const extraSvg = renderExtraPropSvg(prop);
+    if (extraSvg) frontProps = extraSvg;
   }
 
   // --- Activity-driven Non-Verbal Scenelets (even when prop === "none") ---
@@ -1408,7 +1428,7 @@ class FroggerWorld3DViewport {
 
   _startLoop() {
     const step = () => {
-      if (!document.body.classList.contains("fg-tab-hidden")) {
+      if (!document.body.classList.contains("fg-tab-hidden") && !document.body.classList.contains("pure-stillness")) {
         const subpanel = this.canvas?.closest?.(".fg-subpanel");
         const view = this.canvas?.closest?.(".fg-view");
         if (subpanel?.classList.contains("active") && (!view || view.classList.contains("active"))) {
@@ -2763,6 +2783,7 @@ class FroggerAgentRooms3D {
       const subpanel = document.querySelector('[data-subpanel="ag-overview"]');
       const visible =
         !document.body.classList.contains("fg-tab-hidden") &&
+        !document.body.classList.contains("pure-stillness") &&
         view?.classList.contains("active") &&
         subpanel?.classList.contains("active");
       if (visible) {
@@ -3529,6 +3550,268 @@ class FroggerWorkstationApp {
     this.loadSystemPrompt();
     this.syncFrogSlot();
     this.syncLabTuningUI();
+    this.initV4Modules();
+  }
+
+  initV4Modules() {
+    if (this._v4InitDone) return;
+    this._v4InitDone = true;
+
+    const saveSettingFn = (patch) =>
+      fetch("/api/v1/system/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      }).catch(() => {});
+
+    // 1. Pure Stillness + Animated Silent-Frog Rituals
+    this.stillnessCtrl = PureStillnessController(saveSettingFn);
+    const stillBox = document.getElementById("fg-set-stillness");
+    if (stillBox) this.stillnessCtrl.bindCheckbox(stillBox);
+
+    this.frogRituals = FrogRitualScheduler({
+      canRun: () =>
+        !this.isStreaming &&
+        !this.inCall &&
+        (!this.pendingApprovals || this.pendingApprovals.length === 0) &&
+        !document.body.classList.contains("pure-stillness"),
+      applyPose: (pose) => {
+        if (pose) this.updateMascotVisuals(pose, { broadcast: true });
+      },
+      onRevert: () => this.syncFrogToTab(this.activeTab),
+    });
+    this.stillnessCtrl.registerRitualCanceller(() => this.frogRituals.stop());
+    this.frogRituals.start();
+
+    // 2. Reasoning Effort Dial
+    const effortMount = document.getElementById("fg-chat-effort-mount");
+    if (effortMount) {
+      this.effortDial = createReasoningEffortDial(effortMount, {
+        onChange: (val) => {
+          this.chatEffort = val;
+        },
+      });
+      this.chatEffort = this.effortDial.getValue();
+    }
+
+    // 3. Voice Call Vision + Live Interpreter Bar
+    const callCtrlMount = document.getElementById("fg-v4-call-controls");
+    if (callCtrlMount) {
+      this.visionStreamer = CallVisionStreamer((pkt) => {
+        if (this.callWs?.readyState === WebSocket.OPEN) {
+          this.callWs.send(JSON.stringify(pkt));
+        }
+      });
+      this.voiceV4Bar = createVoiceCallControlsBar(callCtrlMount, {
+        sendJson: (pkt) => {
+          if (this.callWs?.readyState === WebSocket.OPEN) {
+            this.callWs.send(JSON.stringify(pkt));
+          }
+        },
+        visionStreamer: this.visionStreamer,
+        onInterpreterChange: ({ enabled, langA, langB }) => {
+          if (enabled) this.toast(`Live Interpreter ON (${langA} ↔ ${langB})`, "info");
+        },
+      });
+    }
+
+    // 4. Audio Overviews (Media Gallery)
+    const audioMount = document.getElementById("fg-v4-audio-overview-mount");
+    if (audioMount) {
+      this.audioOverviewCtrl = createAudioOverviewPlayer(audioMount, {
+        onGenerate: async ({ title } = {}) => {
+          const chatText = (this.currentChat?.messages || [])
+            .map((m) => `${m.role}: ${m.content}`)
+            .join("\n")
+            .slice(0, 8000);
+          const resp = await fetch("/api/v1/audio-overview/generate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: title || "Frogger Audio Overview",
+              source_ids: this.currentChat?.id ? [this.currentChat.id] : [],
+              source_text: chatText || "Frogger 1 offline-first AI workstation overview.",
+            }),
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          this._lastOverviewId = data.overview_id || data.id || "";
+          const turns = data.turns || data.timeline || [];
+          const transcript = turns.map((t) => `[${t.speaker}] ${t.text}`).join("\n");
+          this.audioOverviewCtrl.loadAudio({
+            src: data.audio_url,
+            title: data.title || title || "Audio Overview",
+            transcript,
+          });
+          this.toast("Audio Overview ready", "ok");
+          return { ...data, transcript };
+        },
+        onInterruptAndAsk: async (seed = {}) => {
+          this._pendingCallSeed = {
+            type: "seed_context",
+            overview_id: this._lastOverviewId || "",
+            timestamp_sec: Number(seed.timestamp_sec ?? seed.currentTime ?? 0),
+          };
+          if (!this.inCall) await this.startCall();
+          else if (this.callWs?.readyState === WebSocket.OPEN) {
+            this.callWs.send(JSON.stringify(this._pendingCallSeed));
+            this._pendingCallSeed = null;
+          }
+          this.toast("Handed Audio Overview context to Voice Call", "info");
+        },
+      });
+      fetch("/api/v1/audio-overview")
+        .then((r) => (r.ok ? r.json() : []))
+        .then((list) => {
+          if (Array.isArray(list) && list.length > 0 && list[0]?.audio_url) {
+            const latest = list[0];
+            this._lastOverviewId = latest.overview_id || latest.id || "";
+            this.audioOverviewCtrl?.loadAudio({
+              src: latest.audio_url,
+              title: latest.title || "Audio Overview",
+              transcript: "",
+            });
+          }
+        })
+        .catch(() => {});
+    }
+
+    // 5. Visual Browser Takeover (Lab -> Browser)
+    const browserMount = document.getElementById("fg-v4-browser-takeover-mount");
+    if (browserMount) {
+      this.browserTakeoverCtrl = createBrowserTakeoverPane(browserMount, {
+        status: "agent",
+        onTakeover: async () => {
+          await fetch("/api/v1/browser/default/takeover", { method: "POST" }).catch(() => {});
+          this.toast("Human takeover active — browser paused for login/2FA", "info");
+        },
+        onHandBack: async () => {
+          await fetch("/api/v1/browser/default/resume", { method: "POST" }).catch(() => {});
+          this.toast("Handed browser session back to agent", "ok");
+        },
+      });
+    }
+
+    // 6. Adaptive Split-Screen Build Studio + Worktree Reviewer + CAD/Motion Panes
+    const studioMount = document.getElementById("fg-v4-studio-mount");
+    const cadPane = document.getElementById("fg-v4-cad-pane");
+    const motionPane = document.getElementById("fg-v4-motion-pane");
+    if (studioMount) {
+      this.studioV4Ctrl = createStudioWorkspacesPanel(studioMount, {
+        onPublishSite: async (arg) => {
+          const rawSlug = typeof arg === "string" ? arg : arg?.slug;
+          const targetSlug = String(rawSlug || this.selectedAppSlug || "").trim();
+          if (!targetSlug) {
+            this.toast("Select or build an app first to publish a local site", "warn");
+            return null;
+          }
+          const resp = await fetch(`/api/v1/sites/${encodeURIComponent(targetSlug)}/publish`, { method: "POST" });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || `Publish failed (${resp.status})`);
+          this.toast(`Published live local site: ${data.url}`, "ok");
+          return data;
+        },
+        onLaunchStudio: async (studioId) => {
+          const slug = (this.selectedAppSlug || document.getElementById("fg-build-title")?.value || "frogger-demo")
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, "-")
+            .replace(/^-+|-+$/g, "") || "frogger-demo";
+          if (cadPane && this._activeCadViewer) {
+            this._activeCadViewer.dispose?.();
+            this._activeCadViewer = null;
+          }
+          if (cadPane) cadPane.style.display = "none";
+          if (motionPane) motionPane.style.display = "none";
+          if (studioId === "cad" && cadPane) {
+            cadPane.style.display = "block";
+            this._activeCadViewer = mountCadViewerPane(cadPane, {
+              onClose: () => {
+                this._activeCadViewer?.dispose?.();
+                this._activeCadViewer = null;
+                cadPane.style.display = "none";
+              },
+            });
+            const r = await fetch("/api/v1/sandbox/cad/render", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ slug, engine: "openscad", script: "cube([20,20,10]);" }),
+            }).then((x) => x.json()).catch(() => ({}));
+            if (r?.status === "unavailable") this.toast(`CAD fallback: ${r.missing_binary || "OpenSCAD not installed"}`, "info");
+          } else if (studioId === "motion" && motionPane) {
+            motionPane.style.display = "block";
+            mountMotionControlPane(motionPane, {
+              params: { title: "Frogger Explainer", accent: "#74C69D", fps: 60, duration_sec: 5, speed: 1.0 },
+              onRerender: async (p) => {
+                const r = await fetch("/api/v1/sandbox/motion/render", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ slug, engine: "manim", params: p }),
+                }).then((x) => x.json()).catch(() => ({}));
+                this.toast(r?.video_url ? `Rendered ${r.video_url}` : (r?.missing_binary ? `Motion fallback: ${r.missing_binary} not installed` : "Motion render checked"), "info");
+              },
+            });
+          } else if (studioId === "game") {
+            const r = await fetch("/api/v1/sandbox/game/scaffold", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ slug, engine: "phaser3", title: slug }),
+            }).then((x) => x.json()).catch(() => ({}));
+            this.toast(r?.slug ? `Scaffolded game '${r.slug}'` : "Game scaffold ready", "ok");
+            this.refreshTab("build");
+          } else if (studioId === "office") {
+            const r = await fetch("/api/v1/sandbox/office/export", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ slug, format: "docx", title: slug, content: "Generated by Frogger 1." }),
+            }).then((x) => x.json()).catch(() => ({}));
+            this.toast(r?.status === "unavailable" ? `Office fallback: ${r.detail || "optional package missing"}` : `Office export: ${r?.status || "ready"}`, "info");
+          }
+        },
+        onWorktreeCallbacks: {
+          onRefresh: async () => {
+            const slug = this.selectedAppSlug || "frogger";
+            const r = await fetch(`/api/v1/sandbox/repos/${encodeURIComponent(slug)}/diff/default`)
+              .then((x) => x.json())
+              .catch(() => ({}));
+            return {
+              diff: r?.diff || "",
+              files: r?.changed_files || [],
+              summary: r?.error || r?.detail || (r?.diff ? "Loaded worktree diff" : "Clean worktree."),
+            };
+          },
+          onReview: async (diffText) => {
+            const slug = this.selectedAppSlug || "frogger";
+            const r = await fetch(`/api/v1/sandbox/repos/${encodeURIComponent(slug)}/review/default`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ diff: diffText || "", min_confidence: 65 }),
+            })
+              .then((x) => x.json())
+              .catch(() => ({}));
+            const findings = Array.isArray(r?.findings) ? r.findings : [];
+            const minScore = findings.length
+              ? Math.min(...findings.map((f) => Number(f?.confidence ?? 70)))
+              : 95;
+            return {
+              diff: r?.diff ?? diffText ?? "",
+              findings,
+              confidence_score: r?.confidence ?? minScore,
+              summary: r?.summary || `${findings.length} finding(s) above ${r?.min_confidence ?? 65}% confidence.`,
+            };
+          },
+        },
+      });
+    }
+
+    // 7. V4 Settings Panel (MCP Servers, Skills, Tailscale/WireGuard, HF Token & Advanced Override)
+    const v4SettingsMount = document.getElementById("fg-v4-settings-mount");
+    if (v4SettingsMount) {
+      this.v4SettingsCtrl = createV4SettingsPanel(v4SettingsMount, {
+        saveSetting: saveSettingFn,
+        onStatusMessage: (msg, kind) => this.toast(msg, kind || "info"),
+      });
+      this.v4SettingsCtrl.refresh?.();
+    }
   }
 
   async refreshAllTabs() {
@@ -3601,6 +3884,9 @@ class FroggerWorkstationApp {
 
   async refreshTab(tab) {
     const active = tab || this.activeTab || "chat";
+    if (active === "system") {
+      this.v4SettingsCtrl?.refresh?.();
+    }
     if (active === "chat") {
       const searchQ = document.getElementById("fg-chat-search")?.value || "";
       const [models] = await Promise.all([
@@ -3992,6 +4278,7 @@ class FroggerWorkstationApp {
               <button id="fg-incall-handoff-btn" type="button" class="fg-tool-handoff-btn fg-incall-handoff-btn" style="display:none;"></button>
               <button id="fg-incall-agents-btn" class="fg-pill" style="padding:4px 9px;font-size:11.5px;">Agents (0)</button>
               <button id="fg-incall-interrupt" class="fg-pill warn" style="padding:4px 9px;font-size:11.5px;">Interrupt</button>
+              <span id="fg-v4-call-controls"></span>
               <button id="fg-incall-end" class="fg-pill danger" style="padding:4px 9px;font-size:11.5px;">End</button>
             </div>
           </div>
@@ -4063,6 +4350,7 @@ class FroggerWorkstationApp {
                           <option value="think">Think</option>
                           <option value="think_hard">Think Hard</option>
                         </select>
+                        <span id="fg-chat-effort-mount"></span>
                         <button id="fg-toggle-sysprompt" class="fg-composer-chip fg-pill ghost" type="button" title="Options">Options</button>
                         <button id="fg-btn-deep-research" class="fg-composer-chip fg-pill ghost" type="button">Research</button>
                         <button id="fg-btn-regen" class="fg-composer-chip fg-pill ghost" type="button" style="display:none;">Regenerate</button>
@@ -4173,6 +4461,9 @@ class FroggerWorkstationApp {
                     <div class="fg-preview-stage">
                       <iframe id="fg-app-iframe" title="Sandbox App Preview" style="width:100%;height:100%;border:1px solid var(--fg-border);border-radius:8px;" sandbox="allow-scripts allow-forms"></iframe>
                     </div>
+                    <div id="fg-v4-studio-mount" style="margin-top:8px;"></div>
+                    <div id="fg-v4-cad-pane" style="display:none;margin-top:8px;"></div>
+                    <div id="fg-v4-motion-pane" style="display:none;margin-top:8px;"></div>
                   </div>
                 </div>
               </div>
@@ -4202,6 +4493,7 @@ class FroggerWorkstationApp {
                 </div>
 
                 <div class="fg-subpanel active" data-subpanel="gal-browse" data-subpanel-group="gallery">
+                  <div id="fg-v4-audio-overview-mount" style="margin-bottom:10px;"></div>
                   <div id="fg-media-grid" class="fg-grid-3 fg-scroll-pane"></div>
                 </div>
 
@@ -4556,6 +4848,7 @@ class FroggerWorkstationApp {
                       </div>
                     </details>
                     <div id="fg-lab-qs-lab-browser" class="fg-lab-quickstart"></div>
+                    <div id="fg-v4-browser-takeover-mount" style="margin-top:8px;"></div>
                     <div id="fg-lab-browser-out" class="fg-scroll-pane"></div>
                   </div>
                 </div>
@@ -4802,6 +5095,7 @@ class FroggerWorkstationApp {
                           <button type="button" class="fg-mini-btn" data-model-filter="media">Image, Video &amp; Audio</button>
                         </div>
                         <div id="fg-models-list" class="fg-scroll-pane" style="display:flex;flex-direction:column;gap:8px;"></div>
+                        <div id="fg-v4-settings-mount" style="margin-top:12px;"></div>
                       </div>
                     </div>
 
@@ -4863,6 +5157,7 @@ class FroggerWorkstationApp {
                           </label>
                           <label>Accent: <input id="fg-set-accent" type="color" value="#74C69D" /></label>
                           <label><input id="fg-set-contrast" type="checkbox" /> High Contrast</label>
+                          <label><input id="fg-set-stillness" type="checkbox" /> Pure Stillness</label>
                           <label><input id="fg-set-safe" type="checkbox" /> Safe Filter</label>
                         </div>
                         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
@@ -6982,6 +7277,7 @@ ${res.consensus || ""}`;
       // Actions
       { group: "Actions", label: "New Chat", sub: "Action", run: () => { this.switchTab("chat"); this.newChat(); } },
       { group: "Actions", label: "Toggle Canvas Panel", sub: "Ctrl+B", run: () => { this.switchTab("chat"); this.toggleCanvas(); } },
+      { group: "Actions", label: "Toggle Pure Stillness", sub: "Appearance", run: () => this.stillnessCtrl?.toggle() },
       { group: "Actions", label: this.inCall ? "End Voice Call" : "Start Voice Call", sub: "Voice", run: () => (this.inCall ? this.stopCall() : this.startCall()) },
       { group: "Actions", label: "Edit System Prompt", sub: "Settings", run: () => { this.switchTab("system"); this.activateSubtab?.("system", "sys-prompt"); setTimeout(() => document.getElementById("fg-system-prompt-input")?.focus(), 40); } },
       { group: "Actions", label: "Show UI Polish Review", sub: "Canvas", run: () => this.openUiPolishReview() },
@@ -8000,6 +8296,7 @@ ${res.consensus || ""}`;
         prompt,
         regenerate_msg_id: regenerateMsgId,
         mode: document.getElementById("fg-chat-think").value || "chat",
+        effort: this.chatEffort || this.effortDial?.getValue() || "balanced",
         use_cloud: Boolean(this.useCloudForChat),
       };
       if (canvasContext) reqBody.canvas_context = canvasContext;
@@ -8488,11 +8785,38 @@ ${res.consensus || ""}`;
     const extraHandoff = ev.handoff && typeof ev.handoff === "object"
       ? `<div class="fg-tool-handoff-row" style="padding:6px 10px;border-top:1px solid var(--fg-border);"><button type="button" class="fg-tool-handoff-btn" data-tool-handoff="${esc(JSON.stringify(ev.handoff))}">${esc(this.formatHandoffLabel(ev.handoff))}</button></div>`
       : "";
-    return `<details class="fg-tool-badge"><summary><span class="fg-tool-dot${status === "error" ? " is-err" : ""}"></span><span class="mono">${esc(summaryParts.join(" · "))}</span></summary><pre class="fg-tool-detail mono">${esc(String(detailRaw || "").slice(0, 2000))}</pre>${extraHandoff}</details>`;
+    const mcpUiHtml =
+      typeof d.html === "string" && (d.ui_resource || String(d.ui_resource || "").startsWith("ui://"))
+        ? `<div class="fg-mcp-app-mount" data-mcp-payload="${esc(JSON.stringify({ cardId: ev.call_id || `mcp_${Date.now()}`, html: d.html, allowedTools: Array.isArray(d.allowed_tools) ? d.allowed_tools : [] }))}"></div>`
+        : "";
+    return `<details class="fg-tool-badge"><summary><span class="fg-tool-dot${status === "error" ? " is-err" : ""}"></span><span class="mono">${esc(summaryParts.join(" · "))}</span></summary>${mcpUiHtml}<pre class="fg-tool-detail mono">${esc(String(detailRaw || "").slice(0, 2000))}</pre>${extraHandoff}</details>`;
   }
 
   bindToolCardActions(rootEl) {
     if (!rootEl) return;
+
+    rootEl.querySelectorAll(".fg-mcp-app-mount").forEach((mountEl) => {
+      if (mountEl.dataset.mcpBound === "1") return;
+      mountEl.dataset.mcpBound = "1";
+      try {
+        const cfg = JSON.parse(mountEl.getAttribute("data-mcp-payload") || "{}");
+        if (cfg.html) {
+          mountInlineMcpApp(mountEl, {
+            cardId: cfg.cardId || `mcp_${Date.now()}`,
+            html: cfg.html,
+            allowedTools: cfg.allowedTools || [],
+            onToolCall: async (tool, args) => {
+              const r = await fetch(`/api/v1/mcp/events/${encodeURIComponent(tool)}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(args || {}),
+              });
+              return r.json().catch(() => ({ ok: r.ok }));
+            },
+          });
+        }
+      } catch (_) {}
+    });
 
     // 1. Unified Studio Handoff buttons
     rootEl.querySelectorAll("[data-tool-handoff]").forEach((btn) => {
@@ -10884,6 +11208,10 @@ ${res.consensus || ""}`;
       document.getElementById("fg-call-label").textContent = "End Call";
       document.getElementById("fg-btn-mute").style.display = "inline-flex";
       this.callWs.send(JSON.stringify({ type: "set_voice", voice: this.selectedVoice }));
+      if (this._pendingCallSeed) {
+        this.callWs.send(JSON.stringify(this._pendingCallSeed));
+        this._pendingCallSeed = null;
+      }
 
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -11121,6 +11449,7 @@ ${res.consensus || ""}`;
     document.getElementById("fg-call-label").textContent = "Voice Call";
     document.getElementById("fg-btn-mute").style.display = "none";
     this.workletNode?.disconnect();
+    this.visionStreamer?.stop();
     this.mediaStream?.getTracks().forEach((t) => t.stop());
     this.audioCtx?.close();
     this.callWs?.close();

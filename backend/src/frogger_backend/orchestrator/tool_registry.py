@@ -2054,7 +2054,7 @@ class UniversalToolRegistry:
             call_id=_CURRENT_CALL_ID.get() or "",
             tool="deep_research",
             status="completed",
-            summary=data["summary"],
+            summary=str(data.get("summary") or "Deep research complete."),
             llm_content=json.dumps(data, indent=2),
             data=data,
             card_type="research",

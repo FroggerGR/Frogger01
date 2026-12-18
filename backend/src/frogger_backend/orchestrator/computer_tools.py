@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import fnmatch
+import importlib.util
 import os
 import re
 import shutil
@@ -85,8 +86,9 @@ def register_computer_tools(
     shell_tool: Any,
     swarm: Any = None,
     event_bus: Any = None,
+    browser_manager: "VisualBrowserManager | None" = None,
 ) -> None:
-    """Register host filesystem and shell tools on UniversalToolRegistry."""
+    """Register host filesystem, shell, and visual browser tools on UniversalToolRegistry."""
 
     def _ok(name: str, summary: str, llm_content: str, data: dict[str, Any] | None = None) -> ToolResult:
         return ToolResult(
@@ -638,3 +640,703 @@ def register_computer_tools(
             tags=("shell", "terminal", "bash", "powershell", "cmd", "exec", "computer"),
         )
     )
+
+    register_visual_browser_tools(
+        registry,
+        browser_manager=browser_manager,
+        event_bus=event_bus,
+    )
+
+
+_VISUAL_BROWSER_INSTALL_HINTS: dict[str, str] = {
+    "playwright": "pip install playwright && python -m playwright install chromium",
+    "xvfb": "sudo apt-get install -y xvfb x11vnc",
+    "websockify": "pip install websockify  # or sudo apt-get install -y websockify novnc",
+}
+
+
+def probe_visual_browser_dependencies(*, require_novnc: bool = False) -> dict[str, Any]:
+    """Probe Playwright, Xvfb, and websockify availability without raising on missing binaries."""
+    playwright_ok = importlib.util.find_spec("playwright") is not None
+    xvfb_bin = shutil.which("Xvfb") or shutil.which("xvfb-run")
+    websockify_bin = shutil.which("websockify")
+    x11vnc_bin = shutil.which("x11vnc")
+
+    xvfb_ok = bool(xvfb_bin)
+    websockify_ok = bool(websockify_bin)
+    novnc_available = playwright_ok and xvfb_ok and websockify_ok
+    available = novnc_available if require_novnc else playwright_ok
+
+    missing: list[str] = []
+    if not playwright_ok:
+        missing.append("playwright")
+    if not xvfb_ok:
+        missing.append("xvfb")
+    if not websockify_ok:
+        missing.append("websockify")
+
+    install_hints = {name: _VISUAL_BROWSER_INSTALL_HINTS[name] for name in missing}
+    return {
+        "available": available,
+        "novnc_available": novnc_available,
+        "dependencies": {
+            "playwright": {"available": playwright_ok, "path": shutil.which("playwright")},
+            "xvfb": {"available": xvfb_ok, "path": xvfb_bin},
+            "websockify": {"available": websockify_ok, "path": websockify_bin},
+            "x11vnc": {"available": bool(x11vnc_bin), "path": x11vnc_bin},
+        },
+        "missing": missing,
+        "install_hints": install_hints,
+    }
+
+
+class VisualBrowserSession:
+    """Isolated Playwright/Chromium browser session with optional Xvfb + noVNC and human-takeover gate."""
+
+    def __init__(
+        self,
+        session_id: str = "default",
+        *,
+        event_bus: Any = None,
+        headless: bool = True,
+        use_novnc: bool = False,
+        display_num: int = 99,
+        vnc_port: int = 5900,
+        novnc_port: int = 6080,
+        storage_state_path: Path | None = None,
+    ) -> None:
+        self.session_id = session_id
+        self.event_bus = event_bus
+        self.headless = headless
+        self.use_novnc = use_novnc
+        self.display_num = display_num
+        self.vnc_port = vnc_port
+        self.novnc_port = novnc_port
+        self.storage_state_path = storage_state_path
+
+        self._agent_resume_gate = asyncio.Event()
+        self._agent_resume_gate.set()
+        self._takeover_active = False
+        self._takeover_reason = ""
+        self._current_url = ""
+        self._started = False
+
+        self._playwright: Any = None
+        self._browser: Any = None
+        self._context: Any = None
+        self._page: Any = None
+        self._xvfb_proc: asyncio.subprocess.Process | None = None
+        self._x11vnc_proc: asyncio.subprocess.Process | None = None
+        self._websockify_proc: asyncio.subprocess.Process | None = None
+        self._lock = asyncio.Lock()
+
+    @property
+    def novnc_url(self) -> str | None:
+        if self._websockify_proc is not None and self._websockify_proc.returncode is None:
+            return f"http://127.0.0.1:{self.novnc_port}/vnc.html"
+        return None
+
+    def probe(self) -> dict[str, Any]:
+        return probe_visual_browser_dependencies(require_novnc=self.use_novnc)
+
+    def status(self) -> dict[str, Any]:
+        probe = self.probe()
+        return {
+            "session_id": self.session_id,
+            "available": probe["available"],
+            "novnc_available": probe["novnc_available"],
+            "started": self._started,
+            "takeover_active": self._takeover_active,
+            "takeover_reason": self._takeover_reason,
+            "paused": not self._agent_resume_gate.is_set(),
+            "current_url": self._current_url,
+            "novnc_url": self.novnc_url,
+            "missing": probe["missing"],
+            "install_hints": probe["install_hints"],
+        }
+
+    async def _publish_event(self, event_type: str, data: dict[str, Any]) -> None:
+        if self.event_bus is not None and hasattr(self.event_bus, "publish"):
+            try:
+                await self.event_bus.publish(event_type, data)
+            except Exception as exc:
+                logger.debug("visual_browser_event_error", event_type=event_type, error=str(exc))
+
+    async def _start_novnc_stack(self) -> str | None:
+        """Best-effort launch of Xvfb + x11vnc + websockify for visual human takeover."""
+        xvfb_bin = shutil.which("Xvfb")
+        websockify_bin = shutil.which("websockify")
+        if not xvfb_bin or not websockify_bin:
+            return None
+        display = f":{self.display_num}"
+        self._xvfb_proc = await asyncio.create_subprocess_exec(
+            xvfb_bin,
+            display,
+            "-screen",
+            "0",
+            "1280x800x24",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        x11vnc_bin = shutil.which("x11vnc")
+        if x11vnc_bin:
+            self._x11vnc_proc = await asyncio.create_subprocess_exec(
+                x11vnc_bin,
+                "-display",
+                display,
+                "-nopw",
+                "-forever",
+                "-shared",
+                "-rfbport",
+                str(self.vnc_port),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        self._websockify_proc = await asyncio.create_subprocess_exec(
+            websockify_bin,
+            str(self.novnc_port),
+            f"127.0.0.1:{self.vnc_port}",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        return display
+
+    async def start(self) -> dict[str, Any]:
+        """Start the Playwright Chromium session, degrading gracefully when dependencies are missing."""
+        async with self._lock:
+            if self._started and self._page is not None:
+                return {"available": True, "status": "running", **self.status()}
+
+            probe = self.probe()
+            if not probe["available"]:
+                return {
+                    "available": False,
+                    "status": "unavailable",
+                    "session_id": self.session_id,
+                    "missing": probe["missing"],
+                    "install_hints": probe["install_hints"],
+                }
+
+            try:
+                from playwright.async_api import async_playwright
+            except Exception as exc:
+                return {
+                    "available": False,
+                    "status": "unavailable",
+                    "session_id": self.session_id,
+                    "error": str(exc),
+                    "missing": probe["missing"] or ["playwright"],
+                    "install_hints": _VISUAL_BROWSER_INSTALL_HINTS,
+                }
+
+            launch_env = dict(os.environ)
+            headless = self.headless
+            if self.use_novnc and probe["novnc_available"]:
+                display = await self._start_novnc_stack()
+                if display:
+                    launch_env["DISPLAY"] = display
+                    headless = False
+
+            self._playwright = await async_playwright().start()
+            self._browser = await self._playwright.chromium.launch(headless=headless, env=launch_env)
+            ctx_kwargs: dict[str, Any] = {}
+            if self.storage_state_path is not None and self.storage_state_path.is_file():
+                ctx_kwargs["storage_state"] = str(self.storage_state_path)
+            self._context = await self._browser.new_context(**ctx_kwargs)
+            self._page = await self._context.new_page()
+            self._started = True
+            return {"available": True, "status": "started", **self.status()}
+
+    async def wait_if_paused(self, timeout: float | None = None) -> bool:
+        """Pause agent browser actions while human takeover holds `_agent_resume_gate`."""
+        if self._agent_resume_gate.is_set():
+            return True
+        if timeout is None:
+            await self._agent_resume_gate.wait()
+            return True
+        try:
+            await asyncio.wait_for(self._agent_resume_gate.wait(), timeout=timeout)
+            return True
+        except TimeoutError:
+            return False
+
+    async def request_human_takeover(
+        self,
+        reason: str,
+        *,
+        wait_for_resume: bool = True,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Clear `_agent_resume_gate`, emit `browser_takeover_required`, and pause until resumed."""
+        clean_reason = str(reason or "Human assistance required in visual browser.").strip()
+        self._agent_resume_gate.clear()
+        self._takeover_active = True
+        self._takeover_reason = clean_reason
+        payload = {
+            "session_id": self.session_id,
+            "reason": clean_reason,
+            "url": self._current_url,
+            "novnc_url": self.novnc_url,
+            "takeover_active": True,
+        }
+        await self._publish_event("browser_takeover_required", payload)
+        if not wait_for_resume:
+            return {"status": "awaiting_human_takeover", **payload}
+
+        resumed = await self.wait_if_paused(timeout=timeout)
+        if not resumed:
+            return {"status": "takeover_timeout", **payload}
+        return {
+            "status": "resumed",
+            "session_id": self.session_id,
+            "reason": clean_reason,
+            "url": self._current_url,
+            "cookies_preserved": True,
+        }
+
+    async def resume_from_human(self) -> dict[str, Any]:
+        """Persist browser storage state if configured and set `_agent_resume_gate` so agent resumes."""
+        if self._context is not None and self.storage_state_path is not None:
+            try:
+                self.storage_state_path.parent.mkdir(parents=True, exist_ok=True)
+                await self._context.storage_state(path=str(self.storage_state_path))
+            except Exception as exc:
+                logger.debug("visual_browser_storage_state_save_failed", error=str(exc))
+
+        self._takeover_active = False
+        self._takeover_reason = ""
+        self._agent_resume_gate.set()
+        payload = {
+            "session_id": self.session_id,
+            "url": self._current_url,
+            "takeover_active": False,
+            "cookies_preserved": True,
+        }
+        await self._publish_event("browser_takeover_resumed", payload)
+        return {"status": "resumed", **payload}
+
+    async def _ensure_ready(self) -> dict[str, Any] | None:
+        await self.wait_if_paused()
+        if not self._started or self._page is None:
+            res = await self.start()
+            if not res.get("available"):
+                return res
+        return None
+
+    async def navigate(
+        self, url: str, *, wait_until: str = "domcontentloaded", timeout_ms: int = 30000
+    ) -> dict[str, Any]:
+        err = await self._ensure_ready()
+        if err is not None:
+            return err
+        assert self._page is not None
+        await self._page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+        self._current_url = str(self._page.url)
+        title = await self._page.title()
+        return {
+            "available": True,
+            "status": "ok",
+            "session_id": self.session_id,
+            "url": self._current_url,
+            "title": title,
+        }
+
+    async def dom_snapshot(self, *, max_chars: int = 16000) -> dict[str, Any]:
+        err = await self._ensure_ready()
+        if err is not None:
+            return err
+        assert self._page is not None
+        self._current_url = str(self._page.url)
+        title = await self._page.title()
+        snapshot = await self._page.evaluate(
+            """(limit) => {
+                const text = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, limit);
+                const interactive = Array.from(document.querySelectorAll('a,button,input,textarea,select')).slice(0, 80).map((el) => ({
+                    tag: el.tagName.toLowerCase(),
+                    id: el.id || '',
+                    name: el.getAttribute('name') || '',
+                    type: el.getAttribute('type') || '',
+                    text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 120),
+                    href: el.getAttribute('href') || ''
+                }));
+                return { text, interactive };
+            }""",
+            max_chars,
+        )
+        return {
+            "available": True,
+            "status": "ok",
+            "session_id": self.session_id,
+            "url": self._current_url,
+            "title": title,
+            "text": snapshot.get("text", "") if isinstance(snapshot, dict) else "",
+            "interactive": snapshot.get("interactive", []) if isinstance(snapshot, dict) else [],
+        }
+
+    async def click(self, selector: str, *, timeout_ms: int = 10000) -> dict[str, Any]:
+        err = await self._ensure_ready()
+        if err is not None:
+            return err
+        assert self._page is not None
+        await self._page.click(selector, timeout=timeout_ms)
+        self._current_url = str(self._page.url)
+        return {
+            "available": True,
+            "status": "ok",
+            "session_id": self.session_id,
+            "selector": selector,
+            "url": self._current_url,
+        }
+
+    async def type_text(
+        self,
+        selector: str,
+        text: str,
+        *,
+        clear_first: bool = True,
+        press_enter: bool = False,
+        timeout_ms: int = 10000,
+    ) -> dict[str, Any]:
+        err = await self._ensure_ready()
+        if err is not None:
+            return err
+        assert self._page is not None
+        if clear_first:
+            await self._page.fill(selector, text, timeout=timeout_ms)
+        else:
+            await self._page.type(selector, text, timeout=timeout_ms)
+        if press_enter:
+            await self._page.press(selector, "Enter", timeout=timeout_ms)
+        self._current_url = str(self._page.url)
+        return {
+            "available": True,
+            "status": "ok",
+            "session_id": self.session_id,
+            "selector": selector,
+            "chars": len(text),
+            "url": self._current_url,
+        }
+
+    async def close(self) -> None:
+        if self._context is not None and self.storage_state_path is not None:
+            try:
+                self.storage_state_path.parent.mkdir(parents=True, exist_ok=True)
+                await self._context.storage_state(path=str(self.storage_state_path))
+            except Exception:
+                pass
+        for obj in (self._page, self._context, self._browser):
+            if obj is not None:
+                try:
+                    await obj.close()
+                except Exception:
+                    pass
+        if self._playwright is not None:
+            try:
+                await self._playwright.stop()
+            except Exception:
+                pass
+        for proc in (self._websockify_proc, self._x11vnc_proc, self._xvfb_proc):
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+        self._page = None
+        self._context = None
+        self._browser = None
+        self._playwright = None
+        self._websockify_proc = None
+        self._x11vnc_proc = None
+        self._xvfb_proc = None
+        self._started = False
+        self._agent_resume_gate.set()
+
+
+class VisualBrowserManager:
+    """Manages isolated VisualBrowserSession instances and human-takeover coordination."""
+
+    def __init__(
+        self,
+        *,
+        event_bus: Any = None,
+        headless: bool = True,
+        use_novnc: bool = False,
+        base_novnc_port: int = 6080,
+        base_vnc_port: int = 5900,
+        base_display_num: int = 99,
+        state_dir: Path | None = None,
+    ) -> None:
+        self.event_bus = event_bus
+        self.headless = headless
+        self.use_novnc = use_novnc
+        self.base_novnc_port = base_novnc_port
+        self.base_vnc_port = base_vnc_port
+        self.base_display_num = base_display_num
+        self.state_dir = state_dir
+        self._sessions: dict[str, VisualBrowserSession] = {}
+
+    def probe(self) -> dict[str, Any]:
+        return probe_visual_browser_dependencies(require_novnc=self.use_novnc)
+
+    def get_session(self, session_id: str = "default") -> VisualBrowserSession:
+        sid = str(session_id or "default").strip() or "default"
+        sess = self._sessions.get(sid)
+        if sess is None:
+            idx = len(self._sessions)
+            storage_path = (self.state_dir / f"{sid}_storage.json") if self.state_dir else None
+            sess = VisualBrowserSession(
+                session_id=sid,
+                event_bus=self.event_bus,
+                headless=self.headless,
+                use_novnc=self.use_novnc,
+                display_num=self.base_display_num + idx,
+                vnc_port=self.base_vnc_port + idx,
+                novnc_port=self.base_novnc_port + idx,
+                storage_state_path=storage_path,
+            )
+            self._sessions[sid] = sess
+        return sess
+
+    async def request_human_takeover(
+        self,
+        reason: str,
+        *,
+        session_id: str = "default",
+        wait_for_resume: bool = True,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        return await self.get_session(session_id).request_human_takeover(
+            reason, wait_for_resume=wait_for_resume, timeout=timeout
+        )
+
+    async def resume_from_human(self, session_id: str = "default") -> dict[str, Any]:
+        return await self.get_session(session_id).resume_from_human()
+
+    def status(self) -> dict[str, Any]:
+        probe = self.probe()
+        return {
+            **probe,
+            "sessions": {sid: s.status() for sid, s in self._sessions.items()},
+        }
+
+    async def close_all(self) -> None:
+        for sess in list(self._sessions.values()):
+            await sess.close()
+        self._sessions.clear()
+
+
+def register_visual_browser_tools(
+    registry: UniversalToolRegistry,
+    *,
+    browser_manager: VisualBrowserManager | None = None,
+    event_bus: Any = None,
+) -> VisualBrowserManager:
+    """Register the 5 visual browser tools onto UniversalToolRegistry."""
+    manager = browser_manager or VisualBrowserManager(event_bus=event_bus)
+
+    def _browser_result(tool_name: str, res: dict[str, Any], summary_ok: str) -> ToolResult:
+        if not res.get("available", True) or res.get("status") == "unavailable":
+            missing = ", ".join(res.get("missing") or ["playwright"])
+            hints = res.get("install_hints") or _VISUAL_BROWSER_INSTALL_HINTS
+            return ToolResult(
+                call_id="",
+                tool=tool_name,
+                status="error",
+                summary=f"Visual browser unavailable (missing: {missing})",
+                llm_content=f"Visual browser unavailable. Missing: {missing}. Install hints: {hints}",
+                data=res,
+                card_type="browser",
+            )
+        return ToolResult(
+            call_id="",
+            tool=tool_name,
+            status="completed",
+            summary=summary_ok,
+            llm_content=str(res),
+            data=res,
+            card_type="browser",
+        )
+
+    async def _browser_navigate(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        url = str(args.get("url") or "").strip()
+        if not url:
+            return ToolResult(
+                call_id="",
+                tool="browser_navigate",
+                status="error",
+                summary="Missing required 'url'.",
+                llm_content="Error (browser_navigate): Missing required 'url'.",
+                data={"error": "Missing required 'url'."},
+                card_type="browser",
+            )
+        sid = str(args.get("session_id") or ctx.conv_id or "default")
+        wait_until = str(args.get("wait_until") or "domcontentloaded")
+        res = await manager.get_session(sid).navigate(url, wait_until=wait_until)
+        return _browser_result("browser_navigate", res, f"Navigated to {res.get('url', url)}")
+
+    async def _browser_dom_snapshot(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        sid = str(args.get("session_id") or ctx.conv_id or "default")
+        max_chars = max(500, min(int(args.get("max_chars") or 16000), 64000))
+        res = await manager.get_session(sid).dom_snapshot(max_chars=max_chars)
+        return _browser_result("browser_dom_snapshot", res, f"Captured DOM snapshot ({len(res.get('interactive', []))} elements)")
+
+    async def _browser_click(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        selector = str(args.get("selector") or "").strip()
+        if not selector:
+            return ToolResult(
+                call_id="",
+                tool="browser_click",
+                status="error",
+                summary="Missing required 'selector'.",
+                llm_content="Error (browser_click): Missing required 'selector'.",
+                data={"error": "Missing required 'selector'."},
+                card_type="browser",
+            )
+        sid = str(args.get("session_id") or ctx.conv_id or "default")
+        res = await manager.get_session(sid).click(selector)
+        return _browser_result("browser_click", res, f"Clicked '{selector}'")
+
+    async def _browser_type(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        selector = str(args.get("selector") or "").strip()
+        text = str(args.get("text") or "")
+        if not selector:
+            return ToolResult(
+                call_id="",
+                tool="browser_type",
+                status="error",
+                summary="Missing required 'selector'.",
+                llm_content="Error (browser_type): Missing required 'selector'.",
+                data={"error": "Missing required 'selector'."},
+                card_type="browser",
+            )
+        sid = str(args.get("session_id") or ctx.conv_id or "default")
+        res = await manager.get_session(sid).type_text(
+            selector,
+            text,
+            clear_first=bool(args.get("clear_first", True)),
+            press_enter=bool(args.get("press_enter", False)),
+        )
+        return _browser_result("browser_type", res, f"Typed {len(text)} chars into '{selector}'")
+
+    async def _browser_request_human_takeover(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        reason = str(args.get("reason") or "Human takeover requested.").strip()
+        sid = str(args.get("session_id") or ctx.conv_id or "default")
+        wait_for_resume = bool(args.get("wait_for_resume", True))
+        timeout_val = args.get("timeout")
+        timeout = float(timeout_val) if isinstance(timeout_val, (int, float)) else None
+        res = await manager.request_human_takeover(
+            reason,
+            session_id=sid,
+            wait_for_resume=wait_for_resume,
+            timeout=timeout,
+        )
+        return ToolResult(
+            call_id="",
+            tool="browser_request_human_takeover",
+            status="completed",
+            summary=f"Browser human takeover: {res.get('status')}",
+            llm_content=str(res),
+            data=res,
+            card_type="browser",
+        )
+
+    registry.register(
+        ToolSpec(
+            name="browser_navigate",
+            description="Navigate an isolated visual Chromium session to a URL.",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Target URL to open."},
+                    "session_id": {"type": "string", "description": "Optional browser session ID."},
+                    "wait_until": {"type": "string", "description": "Playwright load state (domcontentloaded, load, networkidle)."},
+                },
+                "required": ["url"],
+            },
+            execution_mode=ExecutionMode.INLINE_AUTO,
+            risk_tier="L1",
+            handler=_browser_navigate,
+            tags=("browser", "web", "navigate", "playwright"),
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="browser_dom_snapshot",
+            description="Capture visible page text and interactive DOM elements from the visual browser session.",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "Optional browser session ID."},
+                    "max_chars": {"type": "integer", "description": "Maximum text length to capture."},
+                },
+            },
+            execution_mode=ExecutionMode.INLINE_AUTO,
+            risk_tier="L0",
+            handler=_browser_dom_snapshot,
+            tags=("browser", "dom", "snapshot", "web"),
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="browser_click",
+            description="Click an element by CSS/Playwright selector in the visual browser session.",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "selector": {"type": "string", "description": "CSS or Playwright selector to click."},
+                    "session_id": {"type": "string", "description": "Optional browser session ID."},
+                },
+                "required": ["selector"],
+            },
+            execution_mode=ExecutionMode.INLINE_AUTO,
+            risk_tier="L1",
+            handler=_browser_click,
+            tags=("browser", "click", "web"),
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="browser_type",
+            description="Type text into an input element in the visual browser session.",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "selector": {"type": "string", "description": "CSS or Playwright selector of the target input."},
+                    "text": {"type": "string", "description": "Text to enter."},
+                    "clear_first": {"type": "boolean", "default": True},
+                    "press_enter": {"type": "boolean", "default": False},
+                    "session_id": {"type": "string", "description": "Optional browser session ID."},
+                },
+                "required": ["selector", "text"],
+            },
+            execution_mode=ExecutionMode.INLINE_AUTO,
+            risk_tier="L1",
+            handler=_browser_type,
+            tags=("browser", "type", "input", "web"),
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="browser_request_human_takeover",
+            description="Pause automated browser actions and request human takeover (e.g. for login, 2FA, or CAPTCHA) while preserving cookies/session.",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "reason": {"type": "string", "description": "Why human takeover is requested."},
+                    "session_id": {"type": "string", "description": "Optional browser session ID."},
+                    "wait_for_resume": {"type": "boolean", "default": True},
+                    "timeout": {"type": "number", "description": "Optional max seconds to wait for human resume."},
+                },
+                "required": ["reason"],
+            },
+            execution_mode=ExecutionMode.INLINE_AUTO,
+            risk_tier="L1",
+            handler=_browser_request_human_takeover,
+            tags=("browser", "takeover", "human", "novnc"),
+        )
+    )
+    return manager

@@ -3,12 +3,12 @@ import logging
 import shutil
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 from urllib.parse import urlparse
 
-from frogger_backend.core.config import DEFAULT_LLAMA_URL
+from frogger_backend.core.config import DEFAULT_LLAMA_URL, DEFAULT_RAM_FLOORS_GB, get_config
 from frogger_backend.core.thermal import read_system_memory_gb
 
 logger = logging.getLogger("frogger.model_lease")
@@ -16,10 +16,8 @@ logger = logging.getLogger("frogger.model_lease")
 LeaseKind = Literal["llm", "image", "video", "idle"]
 VALID_LEASE_KINDS: set[str] = {"llm", "image", "video", "idle"}
 
-WORKLOAD_MIN_FREE_RAM_GB: dict[str, float] = {
-    "image": 10.0,
-    "video": 16.0,
-}
+# Kept as an alias to config.DEFAULT_RAM_FLOORS_GB for backwards compatibility.
+WORKLOAD_MIN_FREE_RAM_GB: Mapping[str, float] = DEFAULT_RAM_FLOORS_GB
 
 
 class ModelLeaseManager:
@@ -180,6 +178,13 @@ class ModelLeaseManager:
             await asyncio.sleep(min(interval, remaining))
         return False
 
+    @staticmethod
+    def _get_workload_floor_gb(workload_kind: str) -> float:
+        floors = get_config().ram_floors_gb
+        if workload_kind in floors:
+            return float(floors[workload_kind])
+        return float(WORKLOAD_MIN_FREE_RAM_GB.get(workload_kind, 10.0))
+
     async def _pause_llama_if_running(self, workload_kind: str = "image") -> str:
         """Best-effort pause of llama-server when heavy image/video generation needs unified RAM."""
         if self._llama_paused:
@@ -190,7 +195,7 @@ class ModelLeaseManager:
         stopped, detail = await self._run_systemctl("stop", self.llama_service)
         if stopped:
             self._llama_paused = True
-            floor_gb = WORKLOAD_MIN_FREE_RAM_GB.get(workload_kind, 10.0)
+            floor_gb = self._get_workload_floor_gb(workload_kind)
             reached, avail_gb = await self._wait_for_mem_floor(floor_gb, timeout=8.0)
             if reached:
                 return f"paused {self.llama_service} (mem_avail={avail_gb:.1f}GB)"

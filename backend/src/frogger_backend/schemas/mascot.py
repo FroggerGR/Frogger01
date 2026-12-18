@@ -86,6 +86,8 @@ class FrogProp(str, Enum):
     LEAF_UMBRELLA = "leaf_umbrella"
     RADAR_DISH = "radar_dish"
     ORIGAMI = "origami"
+    BINOCULARS = "binoculars"
+    BOOM_MIC = "boom_mic"
 
 
 class MascotStateEvent(BaseModel):

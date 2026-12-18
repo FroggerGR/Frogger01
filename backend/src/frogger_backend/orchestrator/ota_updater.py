@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -9,7 +10,7 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
 
 import httpx
 
@@ -24,9 +25,9 @@ logger = get_logger("frogger.ota")
 
 class GitHubAndModelOtaUpdater:
     """
-    1. Auto-downloads all manifest models on initial launch.
-    2. Polls your GitHub repo for OS/WebApp commits or newer model manifests.
-    3. Emits top-banner update notifications & executes 1-click OS + Model upgrades.
+    1. Auto-downloads host-matched manifest models on initial launch.
+    2. Polls GitHub for OS/WebApp commits or newer model manifests.
+    3. Executes atomic multi-file model downloads with HF gating, min_bytes, and RAM/disk gate checks.
     """
 
     def __init__(
@@ -37,6 +38,7 @@ class GitHubAndModelOtaUpdater:
         github_repo: str = "FroggerGR/Frogger01",
         branch: str = "main",
         models_dir: Path | None = None,
+        hf_token_provider: Callable[[], str | None] | None = None,
     ) -> None:
         self.repo_dir = repo_dir
         self.manifest_path = manifest_path
@@ -44,6 +46,7 @@ class GitHubAndModelOtaUpdater:
         self.github_repo = github_repo
         self.branch = branch
         self.models_dir = models_dir or get_config().models_dir
+        self.hf_token_provider = hf_token_provider
         self._active_downloads: set[str] = set()
         self.update_status: dict[str, Any] = {
             "os_update_available": False,
@@ -71,6 +74,103 @@ class GitHubAndModelOtaUpdater:
             return self.models_dir
         return Path(raw_target_dir)
 
+    def _resolve_hf_token(self, hf_token: str | None = None) -> str | None:
+        if hf_token and hf_token.strip():
+            return hf_token.strip()
+        if self.hf_token_provider is not None:
+            try:
+                provided = self.hf_token_provider()
+                if provided and provided.strip():
+                    return provided.strip()
+            except Exception:
+                pass
+        for env_name in ("HF_TOKEN", "HUGGINGFACE_HUB_TOKEN"):
+            val = os.environ.get(env_name, "").strip()
+            if val:
+                return val
+        return None
+
+    @staticmethod
+    def _hf_auth_headers(url: str, token: str | None) -> dict[str, str]:
+        if token and "huggingface.co" in url.lower():
+            return {"Authorization": f"Bearer {token}"}
+        return {}
+
+    @staticmethod
+    def _raise_hf_gated_error(model_id: str, hf_repo: str, status_code: int, has_token: bool) -> NoReturn:
+        repo_hint = f"https://huggingface.co/{hf_repo}" if hf_repo else "HuggingFace"
+        if has_token:
+            msg = (
+                f"hf_gated access denied (HTTP {status_code}) for '{model_id}' ({repo_hint}). "
+                "Your HF token was rejected or you have not accepted the model license terms on HuggingFace."
+            )
+        else:
+            msg = (
+                f"hf_gated model '{model_id}' ({repo_hint}) returned HTTP {status_code}. "
+                "Accept the model license on HuggingFace and provide an hf_token (or set HF_TOKEN)."
+            )
+        raise PermissionError(msg)
+
+    @staticmethod
+    def _entry_min_bytes(entry: dict[str, Any], default_bytes: int = 1024 * 1024) -> int:
+        raw = entry.get("min_bytes")
+        if raw is not None:
+            try:
+                return max(1, int(raw))
+            except (TypeError, ValueError):
+                pass
+        return default_bytes
+
+    def _collect_companion_entries(self, entry: dict[str, Any]) -> list[dict[str, Any]]:
+        """Normalize paired_assets and companion_files into downloadable asset dicts."""
+        model_id = str(entry.get("id") or "")
+        parent_repo = str(entry.get("hf_repo") or "").strip()
+        parent_dir = str(entry.get("target_dir") or "/data/models")
+        companions: list[dict[str, Any]] = []
+
+        raw_list: list[Any] = []
+        for key in ("paired_assets", "companion_files"):
+            val = entry.get(key)
+            if isinstance(val, list):
+                raw_list.extend(val)
+
+        for item in raw_list:
+            if isinstance(item, str):
+                fname = item.strip()
+                if not fname:
+                    continue
+                url = f"https://huggingface.co/{parent_repo}/resolve/main/{fname}" if parent_repo else ""
+                companions.append(
+                    {
+                        "id": f"{model_id}:{fname}",
+                        "filename": fname,
+                        "hf_repo": parent_repo,
+                        "target_dir": parent_dir,
+                        "url": url,
+                        "required": True,
+                    }
+                )
+            elif isinstance(item, dict):
+                fname = str(item.get("filename") or "").strip()
+                if not fname:
+                    continue
+                repo = str(item.get("hf_repo") or parent_repo).strip()
+                url = str(item.get("url") or "").strip()
+                if not url and repo:
+                    url = f"https://huggingface.co/{repo}"
+                companions.append(
+                    {
+                        **item,
+                        "id": str(item.get("id") or f"{model_id}:{fname}"),
+                        "filename": fname,
+                        "hf_repo": repo,
+                        "target_dir": str(item.get("target_dir") or parent_dir),
+                        "url": url,
+                        "required": bool(item.get("required", True)),
+                    }
+                )
+        return companions
+
     def resolve_model_path(self, role_id: str) -> Path:
         """Dynamically resolves the current model path for a role across desktop & SBC."""
         for m in self.load_manifest().get("models", []):
@@ -83,13 +183,32 @@ class GitHubAndModelOtaUpdater:
         for m in self.load_manifest().get("models", []):
             target_dir = self._resolve_target_dir(m["target_dir"])
             dest = target_dir / m["filename"]
-            items.append({
-                **m,
-                "resolved_target_dir": str(target_dir),
-                "installed": dest.exists() and dest.stat().st_size > 1024 * 1024,
-                "size_bytes": dest.stat().st_size if dest.exists() else 0,
-                "downloading": m["id"] in self._active_downloads,
-            })
+            min_bytes = self._entry_min_bytes(m, default_bytes=1024 * 1024)
+            primary_size = dest.stat().st_size if dest.exists() else 0
+            primary_ok = dest.exists() and primary_size >= min_bytes
+
+            companions = self._collect_companion_entries(m)
+            missing_companions: list[str] = []
+            for comp in companions:
+                c_dir = self._resolve_target_dir(str(comp["target_dir"]))
+                c_dest = c_dir / str(comp["filename"])
+                default_comp_min = 1 if str(comp["filename"]).lower().endswith((".txt", ".json", ".yaml")) else 50000
+                c_min = self._entry_min_bytes(comp, default_bytes=default_comp_min)
+                c_ok = c_dest.exists() and c_dest.stat().st_size >= c_min
+                if comp.get("required", True) and not c_ok:
+                    missing_companions.append(str(comp["filename"]))
+
+            items.append(
+                {
+                    **m,
+                    "resolved_target_dir": str(target_dir),
+                    "installed": primary_ok and not missing_companions,
+                    "size_bytes": primary_size,
+                    "missing_paired_assets": missing_companions,
+                    "paired_assets_installed": not missing_companions,
+                    "downloading": m["id"] in self._active_downloads,
+                }
+            )
         return items
 
     @staticmethod
@@ -100,7 +219,7 @@ class GitHubAndModelOtaUpdater:
         if "/resolve/" in clean:
             return True
         path_only = clean.split("?", 1)[0]
-        return path_only.endswith((".gguf", ".onnx", ".bin", ".safetensors", ".tar.gz", ".zip"))
+        return path_only.endswith((".gguf", ".onnx", ".bin", ".safetensors", ".tar.gz", ".zip", ".txt", ".json"))
 
     @staticmethod
     def _extract_hf_repo(entry: dict[str, Any]) -> str:
@@ -115,7 +234,12 @@ class GitHubAndModelOtaUpdater:
                 return f"{parts[0]}/{parts[1]}"
         return ""
 
-    async def resolve_download_url(self, entry: dict[str, Any]) -> str:
+    async def resolve_download_url(
+        self,
+        entry: dict[str, Any],
+        *,
+        hf_token: str | None = None,
+    ) -> str:
         """Return a direct artifact download URL, resolving HuggingFace repo catalogs when needed."""
         model_id = str(entry.get("id") or "")
         url = str(entry.get("url") or "").strip()
@@ -130,15 +254,27 @@ class GitHubAndModelOtaUpdater:
                 f"Model '{model_id}' has no direct download URL or HuggingFace repo/filename ({hint})."
             )
 
-        # Query HuggingFace API to verify exact filename or locate the matching quant GGUF.
+        token = self._resolve_hf_token(hf_token)
+        api_url = f"https://huggingface.co/api/models/{hf_repo}"
+        headers = self._hf_auth_headers(api_url, token)
+
         try:
             async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
-                resp = await client.get(f"https://huggingface.co/api/models/{hf_repo}")
+                resp = await client.get(api_url, headers=headers)
+                if resp.status_code in (401, 403):
+                    self._raise_hf_gated_error(model_id, hf_repo, resp.status_code, bool(token))
                 if resp.status_code == 200:
                     siblings = resp.json().get("siblings") or []
                     files = [str(s.get("rfilename") or "") for s in siblings if s.get("rfilename")]
                     if filename in files:
                         return f"https://huggingface.co/{hf_repo}/resolve/main/{filename}"
+
+                    is_mmproj = entry.get("kind") == "mmproj" or "mmproj" in filename.lower()
+                    if is_mmproj:
+                        mmprojs = [f for f in files if "mmproj" in f.lower() and f.lower().endswith(".gguf")]
+                        if mmprojs:
+                            return f"https://huggingface.co/{hf_repo}/resolve/main/{mmprojs[0]}"
+
                     quant_hint = str(entry.get("quant") or "").split()[0].upper()
                     ggufs = [f for f in files if f.lower().endswith(".gguf") and "mmproj" not in f.lower()]
                     if quant_hint:
@@ -151,17 +287,87 @@ class GitHubAndModelOtaUpdater:
                                 return f"https://huggingface.co/{hf_repo}/resolve/main/{f}"
                     if ggufs:
                         return f"https://huggingface.co/{hf_repo}/resolve/main/{ggufs[0]}"
+
+                    ext = Path(filename).suffix.lower()
+                    if ext in (".safetensors", ".onnx", ".bin"):
+                        matches = [f for f in files if f.lower().endswith(ext)]
+                        if matches:
+                            return f"https://huggingface.co/{hf_repo}/resolve/main/{matches[0]}"
+        except PermissionError:
+            raise
         except Exception as exc:
             logger.debug("HuggingFace API lookup failed for %s: %s", hf_repo, exc)
 
         return f"https://huggingface.co/{hf_repo}/resolve/main/{filename}"
 
-    async def download_model(self, entry: dict[str, Any], *, resolve_repo: bool = False) -> Path:
-        model_id = entry["id"]
+    async def _stream_to_part(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        url: str,
+        part_path: Path,
+        model_id: str,
+        display_name: str,
+        hf_repo: str,
+        token: str | None,
+        min_bytes: int,
+    ) -> None:
+        part_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = part_path.stat().st_size if part_path.exists() else 0
+        headers: dict[str, str] = self._hf_auth_headers(url, token)
+        if existing > 0:
+            headers["Range"] = f"bytes={existing}-"
+
+        async with client.stream("GET", url, headers=headers) as resp:
+            if resp.status_code in (401, 403):
+                part_path.unlink(missing_ok=True)
+                self._raise_hf_gated_error(model_id, hf_repo, resp.status_code, bool(token))
+            resp.raise_for_status()
+            total = int(resp.headers.get("content-length", 0)) + existing
+            downloaded = existing if resp.status_code == 206 else 0
+            mode = "ab" if resp.status_code == 206 else "wb"
+
+            with part_path.open(mode) as fh:
+                last_emit = 0
+                async for chunk in resp.aiter_bytes(chunk_size=1024 * 1024):
+                    fh.write(chunk)
+                    downloaded += len(chunk)
+                    if downloaded - last_emit >= 8 * 1024 * 1024:
+                        last_emit = downloaded
+                        pct = round((downloaded / total) * 100, 1) if total else 0.0
+                        await self.events.publish(
+                            "ota_progress",
+                            {
+                                "model_id": model_id,
+                                "name": display_name,
+                                "percent": pct,
+                                "status": "downloading",
+                            },
+                        )
+
+        actual_size = part_path.stat().st_size if part_path.exists() else 0
+        if actual_size < min_bytes:
+            part_path.unlink(missing_ok=True)
+            raise ValueError(
+                f"Downloaded artifact '{part_path.stem}' is too small ({actual_size} bytes < min_bytes={min_bytes})."
+            )
+
+    async def download_model(
+        self,
+        entry: dict[str, Any],
+        *,
+        resolve_repo: bool = False,
+        hf_token: str | None = None,
+        check_gate: bool = True,
+        advanced_override: bool = False,
+    ) -> Path:
+        model_id = str(entry["id"])
         target_dir = self._resolve_target_dir(entry["target_dir"])
         final_path = target_dir / entry["filename"]
+        token = self._resolve_hf_token(hf_token)
+
         if resolve_repo:
-            url = await self.resolve_download_url(entry)
+            url = await self.resolve_download_url(entry, hf_token=token)
         else:
             url = str(entry.get("url") or "").strip()
             if not self._is_direct_artifact_url(url):
@@ -170,43 +376,94 @@ class GitHubAndModelOtaUpdater:
                     f"Model '{model_id}' uses repo catalog link ({hint}); select a quant or direct GGUF URL to download."
                 )
 
-        target_dir.mkdir(parents=True, exist_ok=True)
-        part_path = target_dir / f"{entry['filename']}.part"
+        if check_gate and not advanced_override:
+            advisor = analyze_host_models(
+                [entry],
+                profile="auto",
+                models_dir=self.models_dir,
+                advanced_override=False,
+            )
+            scored = advisor.get("scored_models") or []
+            if scored and (scored[0].get("gate_status") == "red" or scored[0].get("download_locked")):
+                reason = str(scored[0].get("gate_reason") or "Blocked by host memory/disk red gate.")
+                await self.events.publish(
+                    "ota_progress",
+                    {
+                        "model_id": model_id,
+                        "name": entry.get("name", model_id),
+                        "percent": 0.0,
+                        "status": "error",
+                        "download_locked": True,
+                        "gate_status": "red",
+                        "error": reason,
+                    },
+                )
+                raise PermissionError(
+                    f"Download locked by red gate for '{model_id}': {reason} Pass advanced_override=True to override."
+                )
+
+        companions = self._collect_companion_entries(entry)
+        staged_downloads: list[tuple[str, Path, Path, str, int, bool]] = [
+            (
+                url,
+                target_dir / f"{entry['filename']}.part",
+                final_path,
+                self._extract_hf_repo(entry),
+                self._entry_min_bytes(entry, default_bytes=1),
+                True,
+            )
+        ]
+
+        for comp in companions:
+            c_dir = self._resolve_target_dir(str(comp["target_dir"]))
+            c_dest = c_dir / str(comp["filename"])
+            c_part = c_dir / f"{comp['filename']}.part"
+            if resolve_repo or not self._is_direct_artifact_url(str(comp.get("url") or "")):
+                c_url = await self.resolve_download_url(comp, hf_token=token)
+            else:
+                c_url = str(comp["url"]).strip()
+            c_min = self._entry_min_bytes(comp, default_bytes=1)
+            staged_downloads.append(
+                (
+                    c_url,
+                    c_part,
+                    c_dest,
+                    self._extract_hf_repo(comp),
+                    c_min,
+                    bool(comp.get("required", True)),
+                )
+            )
 
         if model_id in self._active_downloads:
             return final_path
 
         self._active_downloads.add(model_id)
+        committed_pairs: list[tuple[Path, Path]] = []
         try:
-            existing = part_path.stat().st_size if part_path.exists() else 0
-            headers = {"Range": f"bytes={existing}-"} if existing > 0 else {}
-
+            target_dir.mkdir(parents=True, exist_ok=True)
             async with httpx.AsyncClient(follow_redirects=True, timeout=None) as client:
-                async with client.stream("GET", url, headers=headers) as resp:
-                    resp.raise_for_status()
-                    total = int(resp.headers.get("content-length", 0)) + existing
-                    downloaded = existing if resp.status_code == 206 else 0
-                    mode = "ab" if resp.status_code == 206 else "wb"
+                for item_url, part_path, dest_path, item_repo, min_b, required in staged_downloads:
+                    try:
+                        await self._stream_to_part(
+                            client=client,
+                            url=item_url,
+                            part_path=part_path,
+                            model_id=model_id,
+                            display_name=str(entry.get("name", model_id)),
+                            hf_repo=item_repo,
+                            token=token,
+                            min_bytes=min_b,
+                        )
+                        committed_pairs.append((part_path, dest_path))
+                    except Exception:
+                        if required:
+                            raise
 
-                    with part_path.open(mode) as fh:
-                        last_emit = 0
-                        async for chunk in resp.aiter_bytes(chunk_size=1024 * 1024):
-                            fh.write(chunk)
-                            downloaded += len(chunk)
-                            if downloaded - last_emit >= 8 * 1024 * 1024:
-                                last_emit = downloaded
-                                pct = round((downloaded / total) * 100, 1) if total else 0.0
-                                await self.events.publish(
-                                    "ota_progress",
-                                    {
-                                        "model_id": model_id,
-                                        "name": entry.get("name", model_id),
-                                        "percent": pct,
-                                        "status": "downloading",
-                                    },
-                                )
+            # Atomic promotion: commit primary + paired assets only after all required downloads succeed.
+            for part_path, dest_path in committed_pairs:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                part_path.replace(dest_path)
 
-            part_path.replace(final_path)
             if "role" in entry:
                 active_dir = self.models_dir / "active"
                 active_dir.mkdir(parents=True, exist_ok=True)
@@ -229,34 +486,35 @@ class GitHubAndModelOtaUpdater:
             )
             return final_path
         except Exception as exc:
-            await self.events.publish(
-                "ota_progress",
-                {
-                    "model_id": model_id,
-                    "name": entry.get("name", model_id),
-                    "percent": 0.0,
-                    "status": "error",
-                    "error": str(exc),
-                },
-            )
+            err_payload: dict[str, Any] = {
+                "model_id": model_id,
+                "name": entry.get("name", model_id),
+                "percent": 0.0,
+                "status": "error",
+                "error": str(exc),
+            }
+            if "hf_gated" in str(exc):
+                err_payload["hf_gated"] = True
+            await self.events.publish("ota_progress", err_payload)
             raise
         finally:
             self._active_downloads.discard(model_id)
 
     def select_auto_download_models(self) -> list[dict[str, Any]]:
-        """Select the host's best-fit LLM plus core voice models; leave others optional."""
+        """Select the host's best-fit LLM plus core voice models; leave gated/heavy/optional models out."""
         inventory = self.get_inventory()
         advisor = analyze_host_models(inventory, profile="auto", models_dir=self.models_dir)
         hw = advisor.get("hardware", {})
         storage_free_gb = float(hw.get("storage_free_gb") or 0.0)
+        scored_by_id = {str(m.get("id")): m for m in (advisor.get("scored_models") or []) if m.get("id")}
 
         selected: list[dict[str, Any]] = []
         selected_ids: set[str] = set()
 
         best_llm = (advisor.get("recommendations") or {}).get("best_overall")
-        if best_llm and best_llm.get("fit_tier") != "too_large":
+        if best_llm and best_llm.get("fit_tier") != "too_large" and not best_llm.get("download_locked"):
             best_entry = next((m for m in inventory if m.get("id") == best_llm.get("id")), None)
-            if best_entry and not best_entry.get("installed"):
+            if best_entry and not best_entry.get("installed") and not best_entry.get("hf_gated"):
                 est_gb = float(best_entry.get("est_ram_gb") or 0.0)
                 if storage_free_gb <= 0.0 or storage_free_gb >= est_gb + 2.0:
                     selected.append(best_entry)
@@ -264,13 +522,17 @@ class GitHubAndModelOtaUpdater:
 
         # Include lightweight core voice (STT/TTS) models when direct URLs and disk space are available.
         for item in inventory:
-            if item.get("id") in selected_ids or item.get("installed") or item.get("optional"):
+            item_id = str(item.get("id") or "")
+            if item_id in selected_ids or item.get("installed") or item.get("optional") or item.get("hf_gated"):
+                continue
+            scored = scored_by_id.get(item_id, {})
+            if scored.get("download_locked"):
                 continue
             if item.get("role") in ("stt", "tts") and self._is_direct_artifact_url(str(item.get("url") or "")):
                 est_gb = float(item.get("est_ram_gb") or 0.0)
                 if storage_free_gb <= 0.0 or storage_free_gb >= est_gb + 1.0:
                     selected.append(item)
-                    selected_ids.add(str(item["id"]))
+                    selected_ids.add(item_id)
 
         return selected
 
@@ -458,7 +720,6 @@ class GitHubAndModelOtaUpdater:
                 check=True,
             )
         else:
-            # Packaged desktop install: download & launch matching OS installer from latest GitHub Release
             assets = self.update_status.get("release_assets") or []
             pattern = (
                 "setup.exe" if sys.platform == "win32" else ".dmg" if sys.platform == "darwin" else ".AppImage"
@@ -468,8 +729,6 @@ class GitHubAndModelOtaUpdater:
                 None,
             )
             if match and match.get("url"):
-                import tempfile
-
                 dl_path = Path(tempfile.gettempdir()) / str(match["name"])
                 async with httpx.AsyncClient(follow_redirects=True, timeout=None) as client:
                     async with client.stream("GET", str(match["url"])) as resp:

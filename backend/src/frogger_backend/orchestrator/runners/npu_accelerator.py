@@ -194,7 +194,7 @@ class NpuAcceleratorRunner(InferenceRunner):
             return "heuristic_fallback"
 
         try:
-            import onnxruntime as ort  # type: ignore[import-not-found]
+            import onnxruntime as ort
         except Exception:
             logger.debug("onnxruntime unavailable; using heuristic verifier fallback.")
             self._session = None
@@ -348,7 +348,7 @@ class NpuAcceleratorRunner(InferenceRunner):
         if self._session is None:
             return None
         try:
-            import numpy as np  # type: ignore[import-not-found]
+            import numpy as np
 
             inputs = self._session.get_inputs()
             if not inputs:
